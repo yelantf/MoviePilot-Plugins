@@ -5606,3 +5606,70 @@ def test_plugin_module_resolves_legacy_qb_add_without_returned_hash(plugin_host,
     assert server.get_torrent_id_by_tag.call_args.kwargs["tags"].startswith("sow-")
     server.stop_torrents.assert_called_once_with(torrent_hash)
     server.start_torrents.assert_not_called()
+
+
+def test_plugin_module_rejects_missing_target_episodes_before_qb_add(plugin_host, monkeypatch, tmp_path):
+    """种子文件未完整覆盖目标集数时直接拒单，不放行给宿主也不添加到 qB。"""
+    plugin, context, server, rules, _module, _torrent_hash = _paused_download_host(monkeypatch, plugin_host)
+    monkeypatch.setattr(
+        plugin_host.module.TorrentHelper, "get_fileinfo_from_torrent_content",
+        lambda _self, _content: ("Show.S01", [f"Show.S01E{ep:02d}.mkv" for ep in range(1, 10)]),
+        raising=False,
+    )
+    rules.select_torrent_files.return_value = ([8], list(range(8)), {9})
+    callback = plugin.get_module()["download"]
+    _mark_paused_subscription(plugin, context, {9, 10})
+
+    result = callback(
+        b"torrent-content", Path("/downloads"), "cookie-secret",
+        episodes={9, 10}, category="TV", downloader="qb",
+    )
+
+    assert result[:3] == (None, None, None)
+    assert "[10]" in result[3]
+    assert "未添加到 qB" in result[3]
+    assert not result[3].startswith("下载任务添加成功，但获取")
+    server.qbc.torrents_add.assert_not_called()
+    server.start_torrents.assert_not_called()
+    server.stop_torrents.assert_not_called()
+    assert plugin_host.messages == []
+
+    rules.select_torrent_files.return_value = ([], list(range(9)), set())
+    torrent_file = tmp_path / "pack.torrent"
+    torrent_file.write_bytes(b"torrent-content")
+    _mark_paused_subscription(plugin, context, {9, 10})
+    from_file = callback(
+        torrent_file, Path("/downloads"), "cookie-secret",
+        episodes={9, 10}, category="TV", downloader="qb",
+    )
+
+    assert from_file[:3] == (None, None, None)
+    assert "[9, 10]" in from_file[3]
+    server.qbc.torrents_add.assert_not_called()
+    assert plugin_host.messages == []
+
+
+def test_plugin_module_delegates_existing_qb_task_when_torrent_misses_episodes(plugin_host, monkeypatch):
+    """同 Hash 任务已在 qB 中时交回宿主按实时文件核验；查询失败时不放行。"""
+    plugin, context, server, rules, _module, torrent_hash = _paused_download_host(monkeypatch, plugin_host)
+    rules.select_torrent_files.return_value = ([8], list(range(8)), {9})
+    server.get_torrents.return_value = ([{"hash": torrent_hash}], False)
+    callback = plugin.get_module()["download"]
+    _mark_paused_subscription(plugin, context, {9, 10})
+
+    assert callback(
+        b"torrent-content", Path("/downloads"), "cookie-secret",
+        episodes={9, 10}, category="TV", downloader="qb",
+    ) is None
+    server.qbc.torrents_add.assert_not_called()
+
+    server.get_torrents.return_value = ([], True)
+    _mark_paused_subscription(plugin, context, {9, 10})
+    failed = callback(
+        b"torrent-content", Path("/downloads"), "cookie-secret",
+        episodes={9, 10}, category="TV", downloader="qb",
+    )
+
+    assert failed[:3] == (None, None, None)
+    assert failed[3]
+    server.qbc.torrents_add.assert_not_called()

@@ -33,7 +33,10 @@ from app.sdk.scheduler import add_plugin_once_job, remove_plugin_once_job
 
 from .directory import directory_choices, preview_download_path, selected_directory_root
 from .cache import MAX_CACHE_ENTRIES, SearchCacheStore
-from .paused import PARTIAL_PACK_TAG, add_paused_qb_download, needs_manual_selection
+from .paused import (
+    PARTIAL_PACK_TAG, add_paused_qb_download, has_existing_qb_task,
+    inspect_partial_selection, read_torrent_content,
+)
 from .preview import (
     SUBSCRIPTION_RULE_OPTIONS, candidate_default_rules, display_draft_rules, editor_draft_rules,
     normalize_draft_rules, parse_episode_selection, preview_resource,
@@ -594,7 +597,7 @@ class SubscribeOverwatcher(_PluginBase):
     plugin_name = "剧集守门员"
     plugin_desc = "剧集订阅可预览规则、一次性整包下载；可选暂停并标记 qB 部分合集。"
     plugin_icon = "icon.svg"
-    plugin_version = "1.9.37"
+    plugin_version = "1.9.38"
     plugin_author = "yelantf"
     plugin_label = "订阅管理"
     plugin_config_prefix = "subscribeoverwatcher_"
@@ -1166,10 +1169,19 @@ class SubscribeOverwatcher(_PluginBase):
             server = module.get_instance(downloader)
             if server is None:
                 return None
-            if not needs_manual_selection(content, set(episodes), custom_words, episode_selection):
+            resolved_content = read_torrent_content(content)
+            decision, missing = inspect_partial_selection(
+                resolved_content, set(episodes), custom_words, episode_selection,
+            )
+            if decision == "passthrough":
                 return None
+            if decision == "missing":
+                if isinstance(resolved_content, (str, bytes)) and has_existing_qb_task(server, resolved_content):
+                    return None
+                logger.info(f"剧集守门员拦截未完整匹配目标集数 {missing} 的种子，未添加到 qB")
+                return None, None, None, f"选集失败：种子文件未找到目标集数 {missing}，未添加到 qB"
             result, added = add_paused_qb_download(
-                module, server, content, download_dir, cookie, category, label, downloader,
+                module, server, resolved_content, download_dir, cookie, category, label, downloader,
             )
         except Exception as error:
             logger.error(f"剧集守门员处理部分合集失败：{type(error).__name__}；本次未自动启动")

@@ -14,6 +14,55 @@ from app.sdk.logging import logger
 PARTIAL_PACK_TAG = "剧集守门员-部分合集"
 
 
+def read_torrent_content(content: Union[Path, str, bytes]) -> Union[Path, str, bytes]:
+    """
+    将本地存在的种子文件路径读取为字节，其余内容保持原样。
+    """
+    if isinstance(content, Path) and content.is_file():
+        return content.read_bytes()
+    return content
+
+
+def inspect_partial_selection(
+    content: Union[Path, str, bytes], episodes: set[int],
+    custom_words: Optional[str], episode_selection: Any,
+) -> tuple[str, list[int]]:
+    """
+    比较目标集和种子内的视频文件，决定暂停添加、提前拒绝或放行宿主。
+
+    :param content: 已由下载链取得的种子内容、本地路径或磁力链接
+    :param episodes: 本次订阅需要的集数
+    :param custom_words: 下载链使用的来源识别词
+    :param episode_selection: 下载链确认的季集映射
+    :return: 决策（``pause``、``missing``、``passthrough``）及缺失目标集列表
+    :raises ValueError: 种子内容存在但无法解析文件清单
+    """
+    from app.domain import torrent as torrent_rules
+    from app.sdk.config import settings
+
+    content = read_torrent_content(content)
+    if isinstance(content, (str, bytes)) and torrent_rules.is_magnet_link(content):
+        return "pause", []
+    if not isinstance(content, bytes):
+        return "passthrough", []
+    _, names = TorrentHelper().get_fileinfo_from_torrent_content(content)
+    if not names:
+        raise ValueError("无法解析种子文件清单")
+    video_extensions = {str(extension).lower() for extension in settings.RMT_MEDIAEXT}
+    _, unwanted, matched = torrent_rules.select_torrent_files(
+        enumerate(names), episodes, video_extensions, custom_words, episode_selection,
+    )
+    missing = sorted(episodes - matched)
+    if missing:
+        return "missing", missing
+    if bool(matched - episodes) or any(
+        index in unwanted and Path(name).suffix.lower() in video_extensions
+        for index, name in enumerate(names)
+    ):
+        return "pause", []
+    return "passthrough", []
+
+
 def needs_manual_selection(
     content: Union[Path, str, bytes], episodes: set[int],
     custom_words: Optional[str], episode_selection: Any,
@@ -28,26 +77,25 @@ def needs_manual_selection(
     :return: 需要留给用户手动选择文件时为 True
     :raises ValueError: 种子内容存在但无法解析文件清单
     """
-    from app.domain import torrent as torrent_rules
-    from app.sdk.config import settings
+    decision, _ = inspect_partial_selection(content, episodes, custom_words, episode_selection)
+    return decision == "pause"
 
-    if isinstance(content, (str, bytes)) and torrent_rules.is_magnet_link(content):
-        return True
-    if not isinstance(content, bytes):
+
+def has_existing_qb_task(server: Any, content: Union[str, bytes]) -> bool:
+    """
+    检查 qB 中是否已存在同 Hash 任务，以便已有任务交回宿主按实时文件清单核验。
+
+    :param server: qBittorrent 已配置客户端
+    :param content: 种子字节或磁力链接
+    :return: 已存在同 Hash 任务时为 True
+    :raises RuntimeError: 下载器无法查询任务
+    """
+    from app.domain import torrent as torrent_rules
+
+    expected_hashes = torrent_rules.download_hashes(content)
+    if not expected_hashes:
         return False
-    _, names = TorrentHelper().get_fileinfo_from_torrent_content(content)
-    if not names:
-        raise ValueError("无法解析种子文件清单")
-    video_extensions = {str(extension).lower() for extension in settings.RMT_MEDIAEXT}
-    _, unwanted, matched = torrent_rules.select_torrent_files(
-        enumerate(names), episodes, video_extensions, custom_words, episode_selection,
-    )
-    if not episodes.issubset(matched):
-        return False
-    return bool(matched - episodes) or any(
-        index in unwanted and Path(name).suffix.lower() in video_extensions
-        for index, name in enumerate(names)
-    )
+    return _existing_hash(server, expected_hashes) is not None
 
 
 def _existing_hash(server: Any, expected_hashes: frozenset[str]) -> Optional[str]:
