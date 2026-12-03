@@ -4228,7 +4228,7 @@ def test_translated_site_keyword_retains_subscription_season_and_pack_query_stay
         calls.append(kwargs["keyword"])
         return []
 
-    monkeypatch.setattr(host.module.SearchChain, method, site_search, raising=False)
+    monkeypatch.setattr(host.module.SearchChain, "search_site_torrents", site_search, raising=False)
     site = {"id": 5, "name": "英文站点", "language": "en"}
     chain = host.module.CandidateSearchChain(focused_season=season)
     search = getattr(chain, method)
@@ -4523,7 +4523,7 @@ def test_host_access_deferral_only_stops_current_subscription_round(plugin_host,
         observations[-1].error = "站点已达到请求额度"
         return []
 
-    monkeypatch.setattr(host.module.SearchChain, "_search_site_torrents_with_budget", search, raising=False)
+    monkeypatch.setattr(host.module.SearchChain, "search_site_torrents", search, raising=False)
     failed_sites = {}
     site = {"id": 5, "name": "天空"}
     chain = host.module.CandidateSearchChain(failed_sites=failed_sites)
@@ -4532,6 +4532,15 @@ def test_host_access_deferral_only_stops_current_subscription_round(plugin_host,
     assert len(calls) == 1 and chain.site_reports[0]["attempted"] is False
     assert host.module.CandidateSearchChain()._search_site_torrents_with_budget(site=site, keyword="Other") == []
     assert len(calls) == 2
+
+
+@pytest.mark.parametrize("detail", [
+    "站点限流：站点设置的访问间隔或次数未到，还需等待 120 秒",
+    "站点访问次数不得超过配置额度",
+])
+def test_configured_site_limit_is_reported_as_temporary_deferral(plugin_host, detail):
+    adapter = sys.modules[plugin_host.module.CandidateSearchChain.__module__]
+    assert adapter.failure_reason("deferred", detail) == "站点配置的访问频率尚未允许，本轮暂缓"
 
 
 def test_candidate_observation_preserves_host_failure_and_pagination_facts(plugin_host, monkeypatch):
@@ -4619,6 +4628,11 @@ def test_candidate_native_page_path_uses_real_permit_once_and_preserves_outcome(
     monkeypatch.setitem(sys.modules, throttle.__name__, throttle)
 
     def request(_self, **kwargs):
+        try:
+            permit(kwargs["site"])
+        except exceptions.RateLimitExceededException as error:
+            report(attempted=False, outcome="deferred", error=str(error))
+            return []
         calls.append(("request", kwargs["keyword"]))
         report(attempted=True, outcome=outcome, error="超时" if outcome == "timeout" else None)
         report(raw_count=1, has_more=False)
@@ -4885,7 +4899,7 @@ def test_independent_search_does_not_configure_host_failure_budget_and_counts_un
                                                           keyword=kwargs.get("keyword") or "剧集")
         return kwargs["candidate_filter"](contexts)
 
-    monkeypatch.setattr(host.module.SearchChain, "_search_site_torrents_with_budget", request, raising=False)
+    monkeypatch.setattr(host.module.SearchChain, "search_site_torrents", request, raising=False)
     monkeypatch.setattr(host.module.SearchChain, "process", process)
     first_diagnostics, second_diagnostics = {}, {}
     assert plugin._search_unfiltered(_subscribe(2), diagnostics=first_diagnostics) == []

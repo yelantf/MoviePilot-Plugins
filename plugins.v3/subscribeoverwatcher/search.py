@@ -122,6 +122,10 @@ def search_names(media: Any, fallback: str) -> list[str]:
 def failure_reason(outcome: str, detail: str) -> str:
     """只保留安全的原因类别，原始 URL、Cookie 和响应不写入展示记录。"""
     text = detail.lower()
+    if outcome == "deferred" and any(phrase in detail for phrase in (
+        "站点设置的访问间隔或次数未到", "访问间隔不得小于", "访问次数不得超过",
+    )):
+        return "站点配置的访问频率尚未允许，本轮暂缓"
     if outcome in {"rate_limited", "forbidden", "login_invalid", "deferred"} or any(
         word in text for word in ("429", "403", "rate limit", "forbidden", "限制", "限流", "异常的浏览")
     ):
@@ -214,26 +218,8 @@ class CandidateSearchChain(SearchChain):
 
     def _search_site_torrents_with_budget(self, *, site: dict[str, Any], keyword: str,
                                         mtype: Any = None, page: int = 0) -> list[Any]:
-        keyword = self._site_keyword(keyword)
-        parent = super()
-
-        def search():
-            try:
-                from app.application.site.throttle import wait_for_site_request
-                from app.application.site.observation import report_site_search_outcome
-                from app.schemas.exception import RateLimitExceededException
-            except ImportError:
-                return parent._search_site_torrents_with_budget(site=site, keyword=keyword, mtype=mtype, page=page)
-            # 与宿主无订阅预算的单页路径一致；直接等待真实额度后调用原始入口。
-            # 不进入宿主活动记录的内层观察上下文，避免丢失限流或失败事实。
-            try:
-                wait_for_site_request(site)
-            except RateLimitExceededException as error:
-                report_site_search_outcome(attempted=False, outcome="deferred", error=str(error))
-                return []
-            return parent.search_site_torrents(site=site, keyword=keyword, mtype=mtype, page=page)
-
-        return self._perform(site, keyword, mtype, page, search)
+        # 索引器会在实际站点请求前申请宿主额度；插件提前申请会重复消耗额度。
+        return self.search_site_torrents(site=site, keyword=keyword, mtype=mtype, page=page)
 
     def search_site_torrents(self, *, site: dict[str, Any], keyword: str, mtype: Any = None,
                             page: int = 0) -> list[Any]:
