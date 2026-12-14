@@ -597,7 +597,7 @@ class SubscribeOverwatcher(_PluginBase):
     plugin_name = "剧集守门员"
     plugin_desc = "剧集订阅可预览规则、一次性整包下载；可选暂停并标记 qB 部分合集。"
     plugin_icon = "icon.svg"
-    plugin_version = "1.9.39"
+    plugin_version = "1.9.40"
     plugin_author = "yelantf"
     plugin_label = "订阅管理"
     plugin_config_prefix = "subscribeoverwatcher_"
@@ -1195,7 +1195,7 @@ class SubscribeOverwatcher(_PluginBase):
 
     def _notify_paused_partial(self, marker: dict[str, Any], downloader: str, torrent_hash: str) -> None:
         """
-        通过订阅消息提醒人工核对新添加并暂停的部分合集。
+        通过插件消息提醒人工核对新添加并暂停的部分合集。
         """
         sid = marker["subscription_id"]
         try:
@@ -1218,7 +1218,7 @@ class SubscribeOverwatcher(_PluginBase):
         }
         try:
             self.post_message(
-                mtype=MessageType.Subscribe,
+                mtype=MessageType.Plugin,
                 title="剧集守门员：部分合集已暂停",
                 text=(
                     f"订阅：#{sid} {item['name']} S{item['season']:02d}\n"
@@ -1230,7 +1230,7 @@ class SubscribeOverwatcher(_PluginBase):
                 ),
             )
         except Exception:
-            logger.exception("剧集守门员发送部分合集订阅通知失败")
+            logger.exception("剧集守门员发送部分合集插件通知失败")
 
     def _schedule_scan(self, subscription_ids: Optional[list[int]] = None) -> None:
         """

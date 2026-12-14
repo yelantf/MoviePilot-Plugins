@@ -5215,7 +5215,7 @@ def test_plugin_module_adds_partial_qb_pack_paused_without_host_option(plugin_ho
     server.set_files.assert_not_called()
     server.qbc.torrents_file_priority.assert_not_called()
     assert plugin_host.messages == [{
-        "mtype": "subscribe",
+        "mtype": "plugin",
         "title": "剧集守门员：部分合集已暂停",
         "text": (
             "订阅：#1 样例剧 S01\n资源：Show.S01\n站点：样例站\n"
@@ -5432,7 +5432,7 @@ def test_partial_pause_digest_removes_old_snapshot_on_upgrade(plugin_host):
 
 
 def test_partial_pause_immediate_notice_ignores_daily_switch(plugin_host, monkeypatch):
-    """关闭两份日报不影响新任务成功暂停后的订阅通知。"""
+    """关闭两份日报不影响新任务成功暂停后的插件通知。"""
     host = plugin_host
     plugin, context, _server, _rules, _module, torrent_hash = _paused_download_host(monkeypatch, host)
     plugin.init_plugin({"enabled": True, "daily_notice": False})
@@ -5442,7 +5442,7 @@ def test_partial_pause_immediate_notice_ignores_daily_switch(plugin_host, monkey
         episodes={2}, category="TV", downloader="qb",
     )
     assert result[1] == torrent_hash
-    assert [message["mtype"] for message in host.messages] == ["subscribe"]
+    assert [message["mtype"] for message in host.messages] == ["plugin"]
     assert "partial_pause_daily_notice" not in {item["id"] for item in plugin.get_service()}
     plugin.notify_paused_partial_daily()
     assert len(host.messages) == 1
@@ -5519,7 +5519,7 @@ def test_partial_pause_tag_cleanup_failure_does_not_hide_success(plugin_host, mo
         episodes={2}, category="TV", downloader="qb",
     )
     assert result[1] == torrent_hash and "保持暂停" in result[3]
-    assert [message["mtype"] for message in host.messages] == ["subscribe"]
+    assert [message["mtype"] for message in host.messages] == ["plugin"]
     assert any("清理 qB 临时标签失败" in message for _level, message in host.logs)
 
 
