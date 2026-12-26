@@ -9,7 +9,15 @@ import re
 from hashlib import sha256
 from typing import Any, Optional
 
-from .rules import candidate_rule_names, public_page_url, resource_availability, resource_candidate, target_seasons
+from .rules import (
+    DOVI_HDR_PATTERN,
+    candidate_rule_names,
+    merge_exclude_pattern,
+    public_page_url,
+    resource_availability,
+    resource_candidate,
+    target_seasons,
+)
 from .rulegroups import UNFILTERED_GROUP_NAME
 
 
@@ -35,6 +43,7 @@ SUBSCRIPTION_RULE_OPTIONS = {
     ],
     "effect": [
         {"title": "全部", "value": None},
+        {"title": "杜比视界 + HDR", "value": DOVI_HDR_PATTERN},
         {"title": "杜比视界", "value": r"Dolby[\s.]+Vision|DOVI|[\s.]+DV[\s.]+"},
         {"title": "杜比全景声", "value": r"Dolby[\s.]*\+?Atmos|Atmos"},
         {"title": "HDR", "value": r"[\s.]+HDR[\s.]+|HDR10|HDR10\+"},
@@ -50,13 +59,22 @@ _QUALITY_OPTION_NAMES = {
 }
 
 
-def candidate_default_rules(candidate: dict[str, Any]) -> dict[str, Any]:
-    """常见候选质量优先采用内置规则，仍须能匹配所选资源标题。"""
+def candidate_default_rules(
+    candidate: dict[str, Any], *, existing_exclude: Optional[str] = None,
+) -> dict[str, Any]:
+    """常见候选质量优先采用内置规则，仍须能匹配所选资源标题；默认排除可与已有排除合并。"""
     rules = dict(candidate.get("rules") or {})
     name = _QUALITY_OPTION_NAMES.get(rules.get("quality"))
     option = next((item for item in SUBSCRIPTION_RULE_OPTIONS["quality"] if item["title"] == name), None)
     if option and re.search(option["value"], candidate.get("title") or "", re.I):
         rules["quality"] = option["value"]
+    base_exclude = rules.get("exclude")
+    if base_exclude and existing_exclude is not None and str(existing_exclude).strip():
+        merged = merge_exclude_pattern(existing_exclude, base_exclude)
+        if merged is None:
+            rules.pop("exclude", None)
+        else:
+            rules["exclude"] = merged
     return rules
 
 
@@ -113,19 +131,24 @@ def normalize_draft_rules(
     return result
 
 
-def editor_draft_rules(candidate: dict[str, Any], rules: dict[str, Any], raw: str) -> dict[str, Any]:
+def editor_draft_rules(
+    candidate: dict[str, Any], rules: dict[str, Any], raw: str,
+    *, existing_exclude: Optional[str] = None,
+) -> dict[str, Any]:
     """保留选项面板中的“保留原订阅”选择，兼容原始 JSON 草稿。"""
-    displayed = display_draft_rules(candidate, rules)
+    displayed = display_draft_rules(candidate, rules, existing_exclude=existing_exclude)
     changes = json.loads(raw) if raw.strip() else {}
     displayed.update({field: value for field, value in changes.items()
                       if value == {"subscription": True} and field not in rules})
     return displayed
 
 
-def display_draft_rules(candidate: dict[str, Any], rules: dict[str, Any]) -> dict[str, Any]:
+def display_draft_rules(
+    candidate: dict[str, Any], rules: dict[str, Any], *, existing_exclude: Optional[str] = None,
+) -> dict[str, Any]:
     """把与所选候选完全一致的规则显示成名称引用，自定义规则保留原文。"""
-    defaults = candidate_default_rules(candidate)
-    names = candidate_rule_names(candidate)
+    defaults = candidate_default_rules(candidate, existing_exclude=existing_exclude)
+    names = candidate_rule_names(candidate, existing_exclude=existing_exclude)
     return {
         field: {"candidate": names[field]}
         if field in names and value and value == defaults.get(field)
@@ -138,9 +161,10 @@ def rule_summary(
     params: dict[str, Any], sites: list[int], candidate: Optional[dict[str, Any]] = None,
     *, working: Any = None, rules: Optional[dict[str, Any]] = None,
     group_policy: Optional[dict[str, Any]] = None,
+    existing_exclude: Optional[str] = None,
 ) -> list[dict[str, str]]:
     """展示本次筛选的实际条件，包括宿主默认条件。"""
-    displayed = display_draft_rules(candidate or {}, params)
+    displayed = display_draft_rules(candidate or {}, params, existing_exclude=existing_exclude)
     rules = rules or {}
     summary = [{"field": "sites", "label": "站点", "value": ", ".join(map(str, sites)) or "不限站点",
                 "source": "候选 / 草稿" if rules.get("sites") is not None else "原订阅"}]
@@ -157,7 +181,9 @@ def rule_summary(
     else:
         group_label, group_source = "使用宿主默认规则组", "宿主默认"
     summary.append({"field": "filter_groups", "label": "规则组", "value": group_label, "source": group_source})
-    defaults = candidate_default_rules(candidate or {})
+    defaults = candidate_default_rules(candidate or {}, existing_exclude=existing_exclude)
+    base_names = candidate_rule_names(candidate or {})
+    base_exclude = ((candidate or {}).get("rules") or {}).get("exclude")
     for field, value in displayed.items():
         if field == "filter_groups":
             continue
@@ -171,6 +197,9 @@ def rule_summary(
             text = option["title"]
         elif field == "quality" and isinstance(value, str) and value in _QUALITY_OPTION_NAMES:
             text = f"{_QUALITY_OPTION_NAMES[value]}（候选匹配方式）"
+        elif field == "exclude" and isinstance(value, str) and base_exclude and value == base_exclude \
+                and base_names.get("exclude"):
+            text = base_names["exclude"]
         elif field in RULE_FIELDS:
             text = f"自定义正则：{value}"
         else:

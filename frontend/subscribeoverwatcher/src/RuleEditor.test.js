@@ -134,4 +134,57 @@ describe('subscription style rule editor', () => {
     expect(JSON.parse(wrapper.props('modelValue')).filter_groups).toEqual({ subscription: true })
     wrapper.unmount()
   })
+
+  it('displays default dynamic-range exclude rules, merged exclude presets, and dual-layer effect options', async () => {
+    const dualPattern = '(?=.*(?:Dolby[ ._-]?Vision|DoVi|(?<![A-Za-z0-9])DV(?![A-Za-z0-9])))(?=.*(?<![A-Za-z0-9])HDR)'
+    const hdrExclude = '(?<![A-Za-z0-9])HDR(?![A-Za-z0-9])'
+    const candidate = {
+      value: '2:dovi',
+      rules: {
+        quality: 'WEB-?DL|WEB-?RIP',
+        effect: dualPattern,
+        include: { candidate: 'UBWEB + H.265/HEVC + HMAX/Max' },
+        exclude: { candidate: '原排除 + 排除 HDR' },
+        sites: [5],
+      },
+      rule_patterns: { effect: dualPattern },
+      rule_names: { effect: '杜比视界 + HDR', exclude: '原排除 + 排除 HDR' },
+      exclude_preset: { title: '排除 HDR', pattern: hdrExclude },
+      team: 'UBWEB',
+      team_pattern: 'UBWEB',
+    }
+    let wrapper
+    wrapper = mount(RuleEditor, {
+      props: {
+        candidate,
+        modelValue: '',
+        options: {
+          quality: [{ title: '全部', value: null }, { title: 'WEB-DL', value: 'WEB-?DL|WEB-?RIP' }],
+          resolution: [{ title: '全部', value: null }],
+          effect: [
+            { title: '全部', value: null },
+            { title: '杜比视界 + HDR', value: dualPattern },
+            { title: '杜比视界', value: 'Dolby[\\s.]+Vision|DOVI|[\\s.]+DV[\\s.]+' },
+          ],
+        },
+        'onUpdate:modelValue': value => wrapper.setProps({ modelValue: value }),
+      },
+      global: {
+        components: {
+          VRow: Container, VCol: Container, VAlert: Container, VSelect: Select,
+          VTextField: TextField, VCombobox: Combo, VBtn: Button,
+        },
+      },
+    })
+    expect(wrapper.find('select[aria-label="特效"]').element.value).toBe(dualPattern)
+    expect(wrapper.find('input[aria-label="排除（关键字、正则式）"]').element.value).toBe('原排除 + 排除 HDR（候选规则）')
+    await wrapper.findAll('button').find(button => button.text() === '只用候选排除：排除 HDR').trigger('click')
+    await flushPromises()
+    expect(JSON.parse(wrapper.props('modelValue')).exclude).toBe(hdrExclude)
+    expect(wrapper.find('input[aria-label="排除（关键字、正则式）"]').element.value).toBe('只用候选排除：排除 HDR')
+    await wrapper.findAll('button').find(button => button.text() === '只用制作组：UBWEB').trigger('click')
+    await flushPromises()
+    expect(JSON.parse(wrapper.props('modelValue')).include).toBe('UBWEB')
+    wrapper.unmount()
+  })
 })

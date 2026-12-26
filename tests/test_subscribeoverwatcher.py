@@ -789,10 +789,12 @@ def test_delayed_added_event_is_gated_until_rules_are_confirmed(plugin_host):
     assert host.storage["config"]["candidate"] == choice
     plugin.init_plugin({**host.storage["config"], "operation": "confirm"})
     updated = host.subscriptions[2]
+    rules_module = importlib.import_module(f"{host.module.__name__}.rules")
     assert updated.state == "R"
     assert updated.quality == "WEB-?DL|WEB-?RIP"
     assert updated.resolution == r"1080[pi]?|x1080"
-    assert updated.effect == "HDR"
+    assert updated.effect == rules_module.HDR_PATTERN
+    assert updated.exclude == rules_module.DOVI_PATTERN
     assert updated.include == "TEAM"
     assert updated.sites == [5]
     assert host.storage["config"]["operation"] == "save"
@@ -2737,10 +2739,12 @@ def test_all_sites_mode_clears_site_filter_and_keeps_candidate_specs(plugin_host
     assert preview["matched_count"] == 2
     assert preview["rules"]["sites"] == []
     plugin.init_plugin({**host.storage["config"], "operation": "confirm"})
+    rules_module = importlib.import_module(f"{host.module.__name__}.rules")
     assert subscribe.sites == []
     assert subscribe.quality == "WEB-?DL|WEB-?RIP"
     assert subscribe.resolution == r"1080[pi]?|x1080"
-    assert subscribe.effect == "HDR"
+    assert subscribe.effect == rules_module.HDR_PATTERN
+    assert subscribe.exclude == rules_module.DOVI_PATTERN
     assert subscribe.include == "TEAM"
     assert host.storage["config"]["rule_mode"] == "candidate"
 
@@ -3308,7 +3312,7 @@ def test_preview_explains_inherited_rules_and_counts_all_rejections_before_trunc
                                for number in range(45))
     excluded = _context("Show.S01E03.1080p.WEB-DL.HDR-TEAM.blocked", episodes=(3,))
     host.search_results.append(excluded)
-    assert plugin.preview_candidate(choice, refresh_search=True)[0]
+    assert plugin.preview_candidate(choice, '{"exclude":{"subscription":true}}', refresh_search=True)[0]
     preview = host.storage["gate_state"]["entries"]["2"]["preview"]
     assert preview["rejected_count"] == 46
     assert len(preview["rejected"]) == 40
@@ -5220,6 +5224,10 @@ def test_plugin_module_adds_partial_qb_pack_paused_without_host_option(plugin_ho
         "text": (
             "订阅：#1 样例剧 S01\n资源：Show.S01\n站点：样例站\n"
             "下载器：qb\n目标集数：E02\n任务 Hash：" + torrent_hash + "\n"
+            "种子视频摘要（共 2 个）：\n"
+            "- 命中目标集视频（1 个）：Show.S01E02.mkv\n"
+            "- 额外视频（1 个）：Show.S01E01.mkv\n"
+            "本地同路径同大小可校验文件：未能解析种子文件大小，暂无法检查\n"
             "种子已添加并保持暂停，默认选中全部文件。请在 qB 核对保存路径和文件后启动。"
         ),
     }]
@@ -5687,3 +5695,567 @@ def test_plugin_module_delegates_existing_qb_task_when_torrent_misses_episodes(p
     assert failed[:3] == (None, None, None)
     assert failed[3]
     server.qbc.torrents_add.assert_not_called()
+
+
+def _bencode(value):
+    """构造测试用合法 bencode 字节，模拟真实 .torrent 文件结构。"""
+    if isinstance(value, int) and not isinstance(value, bool):
+        return f"i{value}e".encode("ascii")
+    if isinstance(value, str):
+        raw = value.encode("utf-8")
+        return f"{len(raw)}:".encode("ascii") + raw
+    if isinstance(value, bytes):
+        return f"{len(value)}:".encode("ascii") + value
+    if isinstance(value, list):
+        return b"l" + b"".join(_bencode(item) for item in value) + b"e"
+    if isinstance(value, dict):
+        items = []
+        for key, item in sorted(value.items(), key=lambda pair: pair[0] if isinstance(pair[0], bytes) else pair[0].encode("utf-8")):
+            raw_key = key if isinstance(key, bytes) else key.encode("utf-8")
+            items.append(_bencode(raw_key) + _bencode(item))
+        return b"d" + b"".join(items) + b"e"
+    raise TypeError(f"unsupported bencode type: {type(value)}")
+
+
+def _make_torrent_bytes(name, files=None, length=None):
+    """构造单文件或多文件 v1 .torrent 原始字节。"""
+    info = {b"name": name.encode("utf-8"), b"piece length": 16384, b"pieces": b"\x00" * 20}
+    if files is not None:
+        info[b"files"] = [
+            {b"length": size, b"path": [segment.encode("utf-8") for segment in parts]}
+            for parts, size in files
+        ]
+    else:
+        info[b"length"] = int(length or 0)
+    return _bencode({b"info": info})
+
+
+def _gilded_age_context(title, *, effect, episodes=(1,), size=4096):
+    context = _context(title, episodes=episodes)
+    context.meta_info.begin_season = 4
+    context.meta_info.season_list = [4]
+    context.meta_info.resource_type = "WEB-DL"
+    context.meta_info.resource_pix = "2160p"
+    context.meta_info.resource_effect = effect
+    context.meta_info.video_encode = "H265 10bit"
+    context.meta_info.web_source = "Max"
+    context.meta_info.resource_team = "UBWEB"
+    context.torrent_info.size = size
+    return context
+
+
+def test_gilded_age_four_dynamic_range_states_are_mutually_exclusive(plugin_host):
+    """《镀金时代 S04》同组 UBWEB 四种动态范围（DoVi/SDR/HDR10/DoVi+HDR10）生成规则严格互斥。"""
+    host = plugin_host
+    rules_mod = importlib.import_module(f"{host.module.__name__}.rules")
+    variants = {
+        "dovi": _gilded_age_context(
+            "The Gilded Age 2026 S04E01 2160p HMAX WEB-DL DoVi H265 10bit DDP5.1 Atmos-UBWEB",
+            effect="DoVi", size=4001,
+        ),
+        "sdr": _gilded_age_context(
+            "The Gilded Age 2026 S04E01 2160p HMAX WEB-DL H265 10bit DDP5.1 Atmos-UBWEB",
+            effect="", size=4002,
+        ),
+        "hdr10": _gilded_age_context(
+            "The Gilded Age 2026 S04E01 2160p HMAX WEB-DL HDR10 H265 10bit DDP5.1 Atmos-UBWEB",
+            effect="HDR10", size=4003,
+        ),
+        "dovi_hdr10": _gilded_age_context(
+            "The Gilded Age 2026 S04E01 2160p HMAX WEB-DL DoVi HDR10 H265 10bit DDP5.1 Atmos-UBWEB",
+            effect="HDR10 DoVi", size=4004,
+        ),
+    }
+
+    for kind, target_ctx in variants.items():
+        host.subscriptions.clear()
+        host.storage.clear()
+        host.search_results.clear()
+        host.subscriptions[1] = _subscribe(1)
+        plugin = host.module.SubscribeOverwatcher()
+        plugin.init_plugin({"enabled": True})
+        sub = _subscribe(2)
+        sub.season = 4
+        host.subscriptions[2] = sub
+        plugin.on_subscribe_added(SimpleNamespace(event_data={"subscribe_id": 2}))
+        host.search_results.extend(copy.deepcopy(list(variants.values())))
+        plugin.refresh_candidates()
+
+        choices = _form_items(plugin, "candidate")
+        chosen_item = next(item for item in choices if item["resource_title"] == target_ctx.torrent_info.title)
+        choice = chosen_item["value"]
+        success, _msg, draft = plugin.preview_candidate(choice)
+        assert success is True
+        preview = host.storage["gate_state"]["entries"]["2"]["preview"]
+        assert preview["matched_count"] == 1, f"{kind} matched {preview['matched']}"
+        assert preview["rejected_count"] == 3
+        assert preview["matched"][0]["title"] == target_ctx.torrent_info.title
+        assert plugin.confirm_candidate(choice, draft)[0] is True
+
+        for field in ("quality", "resolution", "effect", "include", "exclude"):
+            val = getattr(sub, field, None)
+            if val is not None:
+                assert len(val) <= 240
+                re.compile(val)
+
+        if kind == "dovi":
+            assert sub.effect == rules_mod.DOVI_PATTERN
+            assert sub.exclude == rules_mod.HDR_PATTERN
+        elif kind == "sdr":
+            assert sub.effect is None
+            assert sub.exclude == rules_mod.SDR_EXCLUDE_PATTERN
+        elif kind == "hdr10":
+            assert sub.effect == rules_mod.HDR_PATTERN
+            assert sub.exclude == rules_mod.DOVI_PATTERN
+        elif kind == "dovi_hdr10":
+            assert sub.effect == rules_mod.DOVI_HDR_PATTERN
+            assert getattr(sub, "exclude", None) is None
+
+        # 确认后续单集即使别名写法变化（MAX/HEVC/DV/HDR10 顺序反转）仍只放行对应状态。
+        followup_titles = {
+            "dovi": "The.Gilded.Age.2026.S04E05.2160p.MAX.WEB-DL.DV.HEVC.10bit.DDP5.1.Atmos-UBWEB",
+            "sdr": "The.Gilded.Age.2026.S04E05.2160p.MAX.WEB-DL.HEVC.10bit.DDP5.1.Atmos-UBWEB",
+            "hdr10": "The.Gilded.Age.2026.S04E05.2160p.MAX.WEB-DL.HDR.HEVC.10bit.DDP5.1.Atmos-UBWEB",
+            "dovi_hdr10": "The.Gilded.Age.2026.S04E05.2160p.MAX.WEB-DL.HDR10.DoVi.HEVC.10bit.DDP5.1.Atmos-UBWEB",
+        }
+        for other_kind, other_title in followup_titles.items():
+            probe = _gilded_age_context(other_title, effect="", episodes=(5,))
+            rejection = plugin._rule_rejection(sub, probe)
+            if other_kind == kind:
+                assert rejection is None, f"{kind} unexpectedly rejected {other_title}: {rejection}"
+            else:
+                assert rejection is not None, f"{kind} unexpectedly accepted {other_title}"
+
+
+def test_dynamic_range_edge_cases_exclude_merge_and_legacy_snapshot_compat(plugin_host):
+    """核对 HDR10+、正常剧名边界、候选自身防误伤、已有 exclude 合并及旧快照兼容。"""
+    host = plugin_host
+    rules_mod = importlib.import_module(f"{host.module.__name__}.rules")
+
+    # 1. 纯 HDR10+ 锁 HDR10+ 且排除 DV/DoVi，不串纯 HDR10 或双层 DoVi HDR10+
+    hdr10p_ctx = _context("Show.S01E01.2160p.AMZN.WEB-DL.HDR10+.H265-TEAM")
+    hdr10p_ctx.meta_info.resource_effect = "HDR10+"
+    hdr10p = rules_mod.resource_candidate(hdr10p_ctx, 1, "now")
+    assert hdr10p["rules"]["effect"] == rules_mod.HDR10_PLUS_PATTERN
+    assert hdr10p["rules"]["exclude"] == rules_mod.DOVI_PATTERN
+    assert re.search(hdr10p["rules"]["effect"], "Show.S01E02.2160p.AMZN.WEB-DL.HDR10Plus.H265-TEAM", re.I)
+    assert not re.search(hdr10p["rules"]["effect"], "Show.S01E02.2160p.AMZN.WEB-DL.HDR10.H265-TEAM", re.I)
+    assert re.search(hdr10p["rules"]["exclude"], "Show.S01E02.2160p.AMZN.WEB-DL.DoVi.HDR10+.H265-TEAM", re.I)
+
+    # 2. 纯 SDR 默认排除不误伤 HDRip、DVDRip、SHDR（Shudder）、HDR2SDR 及含 DVD/ADV 的正常剧名
+    sdr_ctx = _context("Advantage.DVD.S01E01.1080p.WEB-DL.H264-TEAM")
+    sdr_ctx.meta_info.resource_effect = ""
+    sdr = rules_mod.resource_candidate(sdr_ctx, 1, "now")
+    assert sdr["rules"]["effect"] is None
+    assert sdr["rules"]["exclude"] == rules_mod.SDR_EXCLUDE_PATTERN
+    for benign in (
+        "Advantage.DVD.S01E02.1080p.WEB-DL.H264-TEAM",
+        "Show.S01E02.1080p.HDRip.H264-TEAM",
+        "Show.S01E02.480p.DVDRip.x264-TEAM",
+        "Show.S01E02.1080p.SHDR.WEB-DL.H264-TEAM",
+        "Show.S01E02.2160p.WEB-DL.HDR2SDR.H265-TEAM",
+    ):
+        assert not re.search(sdr["rules"]["exclude"], benign, re.I), benign
+
+    # 3. 候选自身副标题/标签含被排除词时，不生成自相矛盾的默认 exclude
+    self_conflict_ctx = _context("Show.S01E01.2160p.WEB-DL.DoVi.H265-TEAM")
+    self_conflict_ctx.meta_info.resource_effect = "DoVi"
+    self_conflict_ctx.torrent_info.description = "纯杜比视界，非HDR版本"
+    self_conflict = rules_mod.resource_candidate(self_conflict_ctx, 1, "now")
+    assert self_conflict["rules"]["effect"] == rules_mod.DOVI_PATTERN
+    assert self_conflict["rules"]["exclude"] is None
+
+    # 4. 订阅已有 exclude 时自动合并，支持撤销重预览幂等、保留原订阅、清空、只用候选排除以及超长降级
+    host.subscriptions[1] = _subscribe(1)
+    plugin = host.module.SubscribeOverwatcher()
+    plugin.init_plugin({"enabled": True})
+    sub = _subscribe(2)
+    sub.exclude = "blocked|sample"
+    host.subscriptions[2] = sub
+    plugin.on_subscribe_added(SimpleNamespace(event_data={"subscribe_id": 2}))
+    pure_hdr_ctx = _context("Show.S01E01.1080p.WEB-DL.HDR-TEAM")
+    blocked_ctx = _context("Show.S01E02.1080p.WEB-DL.HDR-TEAM.blocked", episodes=(2,))
+    dual_ctx = _context("Show.S01E03.1080p.WEB-DL.DoVi.HDR-TEAM", episodes=(3,))
+    host.search_results.extend([pure_hdr_ctx, blocked_ctx, dual_ctx])
+    plugin.refresh_candidates()
+
+    form_candidate = _form_items(plugin, "candidate")[0]
+    assert form_candidate["rules"]["exclude"] == {"candidate": "原排除 + 排除 Dolby Vision / DV"}
+    assert form_candidate["exclude_preset"] == {
+        "title": "排除 Dolby Vision / DV", "pattern": rules_mod.DOVI_PATTERN,
+    }
+    choice = form_candidate["value"]
+    success, _msg, draft = plugin.preview_candidate(choice)
+    assert success is True
+    preview = host.storage["gate_state"]["entries"]["2"]["preview"]
+    assert preview["matched_count"] == 1
+    assert preview["rejected_count"] == 2
+    assert preview["rejection_summary"] == [
+        {"reason": "命中排除规则：原排除 + 排除 Dolby Vision / DV", "count": 2},
+    ]
+    assert plugin.confirm_candidate(choice, draft)[0] is True
+    expected_merged = f"(?:blocked|sample)|(?:{rules_mod.DOVI_PATTERN})"
+    assert sub.exclude == expected_merged
+    # 幂等性：再次合并已有包含默认排除的规则不嵌套重复
+    assert rules_mod.merge_exclude_pattern(sub.exclude, rules_mod.DOVI_PATTERN) == expected_merged
+    # 超长已有 exclude（合并后超过 240 字符）安全降级为不覆盖原订阅排除
+    huge_exclude = "a" * 200
+    assert rules_mod.merge_exclude_pattern(huge_exclude, rules_mod.SDR_EXCLUDE_PATTERN) is None
+    cand = host.storage["gate_state"]["entries"]["2"]["candidates"][0]
+    assert "exclude" not in host.module.candidate_default_rules(cand, existing_exclude=huge_exclude)
+    assert rules_mod.candidate_exclude_preset(cand, existing_exclude=huge_exclude) == {
+        "title": "排除 Dolby Vision / DV", "pattern": rules_mod.DOVI_PATTERN,
+    }
+
+    # 5. 历史遗留候选快照（无 exclude、旧 effect="HDR"、无 rule_names）完全兼容
+    legacy_candidate = {
+        "id": "legacy01",
+        "kind": "first_episode",
+        "seasons": [1],
+        "target_season": 1,
+        "episodes": [1],
+        "total_episode": 8,
+        "title": "Show.S01E01.1080p.WEB-DL.HDR-TEAM",
+        "site_id": 5,
+        "site_name": "样例站",
+        "quality": "WEB-DL",
+        "resolution": "1080p",
+        "effect": "HDR",
+        "team": "TEAM",
+        "rules": {
+            "quality": r"WEB[- .]?(?:DL|RIP)",
+            "resolution": r"1080[pi]?|x1080",
+            "effect": "HDR",
+            "include": "TEAM",
+            "sites": [5],
+        },
+        "first_seen": "2026-01-01T00:00:00+00:00",
+        "last_seen": "2026-01-01T00:00:00+00:00",
+    }
+    legacy_names = rules_mod.candidate_rule_names(legacy_candidate)
+    assert legacy_names["effect"] == "HDR"
+    assert legacy_names["include"] == "TEAM"
+    assert "exclude" not in legacy_names
+    legacy_defaults = host.module.candidate_default_rules(legacy_candidate, existing_exclude="blocked")
+    assert legacy_defaults["effect"] == "HDR"
+    assert "exclude" not in legacy_defaults
+    legacy_displayed = host.module.display_draft_rules(legacy_candidate, legacy_defaults)
+    assert legacy_displayed["effect"] == {"candidate": "HDR"}
+    assert host.module.normalize_draft_rules(legacy_defaults, json.dumps(legacy_displayed), legacy_names) == legacy_defaults
+
+
+@pytest.mark.parametrize("title,meta_encode,meta_source,matching_aliases,rejected_variants", [
+    (
+        "Show.S01E01.2160p.HMAX.WEB-DL.H265.10bit-UBWEB",
+        "H265 10bit",
+        "Max",
+        [
+            "Show.S01E02.2160p.MAX.WEB-DL.H.265.10bit-UBWEB",
+            "Show.S01E03.2160p.HBO.Max.WEB-DL.HEVC-UBWEB",
+            "Show.S01E04.2160p.HMAX.WEB-DL.x265-UBWEB",
+        ],
+        [
+            "Show.S01E02.2160p.HMAX.WEB-DL.H264-UBWEB",
+            "Show.S01E02.2160p.AMZN.WEB-DL.H265-UBWEB",
+            "Show.S01E02.2160p.IMAX.WEB-DL.H265-UBWEB",
+        ],
+    ),
+    (
+        "Show.S01E01.1080p.NF.WEB-DL.H264.DDP5.1-GROUP",
+        "H264",
+        "Netflix",
+        [
+            "Show.S01E02.1080p.Netflix.WEB-DL.H.264.DDP5.1-GROUP",
+            "Show.S01E03.1080p.NF.WEB-DL.AVC.DDP5.1-GROUP",
+            "Show.S01E04.1080p.Netflix.WEB-DL.x264.DDP5.1-GROUP",
+        ],
+        [
+            "Show.S01E02.1080p.NF.WEB-DL.H265.DDP5.1-GROUP",
+            "Show.S01E02.1080p.AMZN.WEB-DL.H264.DDP5.1-GROUP",
+        ],
+    ),
+    (
+        "Show.S01E01.2160p.AMZN.WEB-DL.AV1-GROUP",
+        "AV1",
+        "Amazon",
+        ["Show.S01E02.2160p.Amazon.WEB-DL.AV1-GROUP"],
+        [
+            "Show.S01E02.2160p.AMZN.WEB-DL.HEVC-GROUP",
+            "Show.S01E02.2160p.DSNP.WEB-DL.AV1-GROUP",
+        ],
+    ),
+    (
+        "Show.S01E01.2160p.DSNP.WEB-DL.H265-TEAM",
+        "",
+        "",
+        ["Show.S01E02.2160p.Disney+.WEB-DL.HEVC-TEAM", "Show.S01E03.2160p.DisneyPlus.WEB-DL.H.265-TEAM"],
+        ["Show.S01E02.2160p.ATVP.WEB-DL.H265-TEAM"],
+    ),
+    (
+        "Show.S01E01.2160p.ATVP.WEB-DL.H265-TEAM",
+        "",
+        "",
+        ["Show.S01E02.2160p.Apple.TV+.WEB-DL.HEVC-TEAM"],
+        ["Show.S01E02.2160p.DSNP.WEB-DL.H265-TEAM"],
+    ),
+    (
+        "Show.S01E01.2160p.IQ.WEB-DL.H265-UBWEB",
+        "",
+        "",
+        ["Show.S01E02.2160p.iQIYI.WEB-DL.HEVC-UBWEB"],
+        ["Show.S01E02.2160p.MGTV.WEB-DL.H265-UBWEB"],
+    ),
+    (
+        "Show.S01E01.2160p.MGTV.WEB-DL.H265-UBWEB",
+        "",
+        "",
+        ["Show.S01E02.2160p.MangoTV.WEB-DL.HEVC-UBWEB"],
+        ["Show.S01E02.2160p.IQ.WEB-DL.H265-UBWEB"],
+    ),
+])
+def test_video_codec_and_streaming_source_rules_and_aliases(
+    plugin_host, title, meta_encode, meta_source, matching_aliases, rejected_variants,
+):
+    """视频编码与流媒体源精确区分且兼容常见别名写法，同时保留只用制作组回退。"""
+    rules_mod = importlib.import_module(f"{plugin_host.module.__name__}.rules")
+    team = title.rsplit("-", 1)[1]
+    ctx = _context(title)
+    ctx.meta_info.resource_effect = ""
+    ctx.meta_info.resource_team = team
+    ctx.meta_info.video_encode = meta_encode
+    ctx.meta_info.web_source = meta_source
+    candidate = rules_mod.resource_candidate(ctx, 1, "now")
+    assert candidate is not None
+    include = candidate["rules"]["include"]
+    assert include and len(include) <= 240
+    assert rules_mod.candidate_team_pattern(candidate) == re.escape(team)
+    assert re.search(include, title, re.I)
+    for alias in matching_aliases:
+        assert re.search(include, alias, re.I), f"{include} should match {alias}"
+    for rejected in rejected_variants:
+        assert not re.search(include, rejected, re.I), f"{include} should reject {rejected}"
+
+
+def test_streaming_source_detection_ignores_show_title_and_non_web_releases(plugin_host):
+    """剧名含 Max 时不误判为 HMAX 源；非 WEB 发布不推断流媒体源；质量已锁 H265 时不重复写入包含。"""
+    rules_mod = importlib.import_module(f"{plugin_host.module.__name__}.rules")
+
+    show_named_max = _context("Max.S01E01.1080p.AMZN.WEB-DL.H264-GROUP")
+    show_named_max.meta_info.resource_effect = ""
+    show_named_max.meta_info.resource_team = "GROUP"
+    cand_max = rules_mod.resource_candidate(show_named_max, 1, "now")
+    assert "AMZN/Amazon" in cand_max["rule_names"]["include"]
+    assert "HMAX/Max" not in cand_max["rule_names"]["include"]
+
+    bluray_max = _context("Mad.Max.S01E01.2160p.BluRay.Remux.HEVC-GROUP")
+    bluray_max.meta_info.resource_type = "Remux"
+    bluray_max.meta_info.resource_effect = ""
+    bluray_max.meta_info.resource_team = "GROUP"
+    cand_bluray = rules_mod.resource_candidate(bluray_max, 1, "now")
+    assert cand_bluray["rule_names"]["include"] == "GROUP + H.265/HEVC"
+
+    quality_h265 = _context("Show.S01E01.2160p.H265-TEAM")
+    quality_h265.meta_info.resource_type = "HEVC"
+    quality_h265.meta_info.resource_effect = ""
+    cand_q = rules_mod.resource_candidate(quality_h265, 1, "now")
+    assert cand_q["rules"]["include"] == "TEAM"
+
+
+def test_paused_notice_b2_lists_videos_truncates_and_counts_local_reusable_files(plugin_host, monkeypatch, tmp_path):
+    """B2 通知展示命中/额外视频（含截断）并只读统计本地同路径同大小可校验文件，且不新增拒收。"""
+    plugin, context, server, rules, _module, torrent_hash = _paused_download_host(monkeypatch, plugin_host)
+    paused_mod = importlib.import_module(f"{plugin_host.module.__name__}.paused")
+    callback = plugin.get_module()["download"]
+    config = sys.modules["app.sdk.config"]
+    config.settings.RMT_MEDIAEXT = [".mkv", ".mp4"]
+
+    # 场景 1：《后会友期》仅 2 个视频（含加更版），保持暂停不拒收，过滤非视频 .nfo，本地 0/2
+    houhui_root = "HouHuiYouQi.S01"
+    houhui_files = [
+        (["HouHuiYouQi.S01E001.mp4"], 1000),
+        (["HouHuiYouQi.JiaGeng.S01E010.mp4"], 2000),
+        (["HouHuiYouQi.nfo"], 120),
+    ]
+    houhui_torrent = _make_torrent_bytes(houhui_root, files=houhui_files)
+    monkeypatch.setattr(
+        plugin_host.module.TorrentHelper, "get_fileinfo_from_torrent_content",
+        lambda _self, _content: (houhui_root, [parts[0] for parts, _ in houhui_files]),
+    )
+    rules.select_torrent_files.return_value = ([1, 2], [0], {10})
+    decision, missing = paused_mod.inspect_partial_selection(houhui_torrent, {10}, None, None)
+    assert (decision, missing) == ("pause", [])
+
+    save_dir = tmp_path / "downloads"
+    save_dir.mkdir()
+    _mark_paused_subscription(plugin, context, {10})
+    result = callback(
+        houhui_torrent, save_dir, "cookie-secret",
+        episodes={10}, category="TV", downloader="qb",
+    )
+    assert result[1] == torrent_hash
+    text1 = plugin_host.messages[-1]["text"]
+    assert "种子视频摘要（共 2 个，根目录：HouHuiYouQi.S01）：" in text1
+    assert "- 命中目标集视频（1 个）：HouHuiYouQi.JiaGeng.S01E010.mp4" in text1
+    assert "- 额外视频（1 个）：HouHuiYouQi.S01E001.mp4" in text1
+    assert "HouHuiYouQi.nfo" not in text1
+    assert "本地同路径同大小可校验文件：0/2" in text1
+
+    # 场景 2：《镀金时代 S04》8 集合集：额外视频 7 个截断展示前 5 个 + 总数；测试不同根目录、大小不等、部分精确命中
+    gilded_root = "The.Gilded.Age.2026.S04.2160p.HMAX.WEB-DL.DoVi.H265-UBWEB"
+    gilded_files = [([f"The.Gilded.Age.2026.S04E{ep:02d}.mkv"], 1000 + ep * 100) for ep in range(1, 9)]
+    gilded_torrent = _make_torrent_bytes(gilded_root, files=gilded_files)
+    monkeypatch.setattr(
+        plugin_host.module.TorrentHelper, "get_fileinfo_from_torrent_content",
+        lambda _self, _content: (gilded_root, [parts[0] for parts, _ in gilded_files]),
+    )
+    rules.select_torrent_files.return_value = ([7], list(range(7)), {8})
+
+    # 2a. 本地旧目录名不同 -> 0/8
+    other_dir = save_dir / "The.Gilded.Age.S04.OldFolder"
+    other_dir.mkdir()
+    for (fname,), size in gilded_files[:4]:
+        (other_dir / fname).write_bytes(b"x" * size)
+    _mark_paused_subscription(plugin, context, {8})
+    callback(gilded_torrent, save_dir, "cookie-secret", episodes={8}, category="TV", downloader="qb")
+    text2a = plugin_host.messages[-1]["text"]
+    assert "种子视频摘要（共 8 个，根目录：The.Gilded.Age.2026.S04.2160p.HMAX.WEB-DL.DoVi.H265-UBWEB）：" in text2a
+    assert "- 命中目标集视频（1 个）：The.Gilded.Age.2026.S04E08.mkv" in text2a
+    assert "- 额外视频（7 个）：" in text2a
+    assert "The.Gilded.Age.2026.S04E05.mkv 等共 7 个" in text2a
+    assert "The.Gilded.Age.2026.S04E06.mkv" not in text2a
+    assert "本地同路径同大小可校验文件：0/8" in text2a
+
+    # 2b. 同根目录但大小不等（多 139 B）-> 0/8
+    exact_dir = save_dir / gilded_root
+    exact_dir.mkdir()
+    for (fname,), size in gilded_files[:4]:
+        (exact_dir / fname).write_bytes(b"x" * (size + 139))
+    _mark_paused_subscription(plugin, context, {8})
+    callback(gilded_torrent, save_dir, "cookie-secret", episodes={8}, category="TV", downloader="qb")
+    assert "本地同路径同大小可校验文件：0/8" in plugin_host.messages[-1]["text"]
+
+    # 2c. 同根目录且前 3 集精确字节一致、第 4 集大小不等 -> 3/8
+    for (fname,), size in gilded_files[:3]:
+        (exact_dir / fname).write_bytes(b"x" * size)
+    _mark_paused_subscription(plugin, context, {8})
+    callback(gilded_torrent, save_dir, "cookie-secret", episodes={8}, category="TV", downloader="qb")
+    assert "本地同路径同大小可校验文件：3/8" in plugin_host.messages[-1]["text"]
+
+    # 2d. 本地保存目录不存在 -> 明确提示 0/8（本地保存目录不存在）
+    missing_dir = tmp_path / "not-created-yet"
+    _mark_paused_subscription(plugin, context, {8})
+    callback(gilded_torrent, missing_dir, "cookie-secret", episodes={8}, category="TV", downloader="qb")
+    assert "本地同路径同大小可校验文件：0/8（本地保存目录不存在）" in plugin_host.messages[-1]["text"]
+
+    # 场景 4：命中目标集视频超过 5 个时同样截断展示并附总数
+    large_summary = paused_mod.format_paused_summary_lines({
+        "is_magnet": False,
+        "folder_name": "BigPack.S01",
+        "matched_videos": [f"BigPack.S01E{ep:02d}.mkv" for ep in range(1, 8)],
+        "extra_videos": [f"BigPack.S01E{ep:02d}.mkv" for ep in range(8, 15)],
+        "local_reusable": {"status": "checked", "matched": 2, "total": 14, "inaccessible": 0},
+    })
+    joined_large = "\n".join(large_summary)
+    assert "种子视频摘要（共 14 个，根目录：BigPack.S01）：" in joined_large
+    assert "- 命中目标集视频（7 个）：BigPack.S01E01.mkv" in joined_large
+    assert "BigPack.S01E05.mkv 等共 7 个" in joined_large
+    assert "BigPack.S01E06.mkv" not in joined_large
+    assert "- 额外视频（7 个）：BigPack.S01E08.mkv" in joined_large
+    assert "BigPack.S01E12.mkv 等共 7 个" in joined_large
+    assert "本地同路径同大小可校验文件：2/14" in joined_large
+
+    # 场景 3：单文件多集种子（info.name + info.length）匹配与大小不等
+    single_name = "Show.S01E01-E02.mkv"
+    single_torrent = _make_torrent_bytes(single_name, length=4096)
+    monkeypatch.setattr(
+        plugin_host.module.TorrentHelper, "get_fileinfo_from_torrent_content",
+        lambda _self, _content: ("", [single_name]),
+    )
+    rules.select_torrent_files.return_value = ([0], [], {1, 2})
+    (save_dir / single_name).write_bytes(b"y" * 4096)
+    _mark_paused_subscription(plugin, context, {2})
+    callback(single_torrent, save_dir, "cookie-secret", episodes={2}, category="TV", downloader="qb")
+    text3 = plugin_host.messages[-1]["text"]
+    assert "种子视频摘要（共 1 个）：" in text3
+    assert "根目录：" not in text3
+    assert "- 命中目标集视频（1 个）：Show.S01E01-E02.mkv" in text3
+    assert "- 额外视频（0 个）：无" in text3
+    assert "本地同路径同大小可校验文件：1/1" in text3
+
+    (save_dir / single_name).write_bytes(b"y" * 4095)
+    _mark_paused_subscription(plugin, context, {2})
+    callback(single_torrent, save_dir, "cookie-secret", episodes={2}, category="TV", downloader="qb")
+    assert "本地同路径同大小可校验文件：0/1" in plugin_host.messages[-1]["text"]
+
+
+def test_paused_notice_b2_degrades_safely_for_magnet_errors_and_torrent_formats(plugin_host, monkeypatch, tmp_path):
+    """磁力任务、目录访问异常、摘要异常、路径越界与 v2/填充文件均安全降级且不阻断暂停添加。"""
+    plugin, context, server, rules, _module, torrent_hash = _paused_download_host(monkeypatch, plugin_host)
+    paused_mod = importlib.import_module(f"{plugin_host.module.__name__}.paused")
+    callback = plugin.get_module()["download"]
+
+    # 1. 磁力任务明确说明无文件清单
+    _mark_paused_subscription(plugin, context, {2})
+    magnet_res = callback(
+        f"magnet:?xt=urn:btih:{torrent_hash}", tmp_path, "cookie-secret",
+        episodes={2}, category="TV", downloader="qb",
+    )
+    assert magnet_res[1] == torrent_hash
+    magnet_text = plugin_host.messages[-1]["text"]
+    assert "种子视频摘要：磁力任务无文件清单" in magnet_text
+    assert "本地同路径同大小可校验文件：磁力任务无文件清单，无法检查" in magnet_text
+
+    # 2. 本地路径不是目录 / 检查异常时降级，不阻断暂停添加
+    not_a_dir = tmp_path / "regular-file"
+    not_a_dir.write_text("file", encoding="utf-8")
+    multi_torrent = _make_torrent_bytes("Pack", files=[(["Show.S01E01.mkv"], 100), (["Show.S01E02.mkv"], 200)])
+    _mark_paused_subscription(plugin, context, {2})
+    res_file_dir = callback(
+        multi_torrent, not_a_dir, "cookie-secret",
+        episodes={2}, category="TV", downloader="qb",
+    )
+    assert res_file_dir[1] == torrent_hash
+    assert "本地同路径同大小可校验文件：无法检查（本地保存路径不是目录）" in plugin_host.messages[-1]["text"]
+
+    # 3. 摘要函数抛出未预期异常时，仍正常返回暂停成功并发送基础通知
+    monkeypatch.setattr(plugin_host.module, "inspect_local_reusable_videos", Mock(side_effect=RuntimeError("boom")))
+    _mark_paused_subscription(plugin, context, {2})
+    res_err = callback(
+        multi_torrent, tmp_path, "cookie-secret",
+        episodes={2}, category="TV", downloader="qb",
+    )
+    assert res_err[1] == torrent_hash and "保持暂停" in res_err[3]
+    assert "任务 Hash：" + torrent_hash in plugin_host.messages[-1]["text"]
+
+    # 4. bencode 提取器过滤 BEP 47 填充文件、拒绝路径穿越并支持 BitTorrent v2 file tree
+    padded_and_traversal = _bencode({
+        b"info": {
+            b"name": b"PackRoot",
+            b"piece length": 16384,
+            b"pieces": b"\x00" * 20,
+            b"files": [
+                {b"length": 500, b"path": [b"Show.S01E01.mkv"]},
+                {b"length": 128, b"path": [b".pad", b"128"], b"attr": b"p"},
+                {b"length": 999, b"path": [b"..", b"etc", b"passwd"]},
+            ],
+        },
+    })
+    assert paused_mod.extract_torrent_files(padded_and_traversal) == [(Path("PackRoot/Show.S01E01.mkv"), 500)]
+
+    v2_torrent = _bencode({
+        b"info": {
+            b"name": b"V2Pack",
+            b"meta version": 2,
+            b"piece length": 16384,
+            b"file tree": {
+                b"Season 1": {
+                    b"Show.S01E01.mkv": {b"": {b"length": 1234}},
+                    b"Show.S01E02.mkv": {b"": {b"length": 5678}},
+                },
+            },
+        },
+    })
+    assert sorted(paused_mod.extract_torrent_files(v2_torrent)) == [
+        (Path("V2Pack/Season 1/Show.S01E01.mkv"), 1234),
+        (Path("V2Pack/Season 1/Show.S01E02.mkv"), 5678),
+    ]

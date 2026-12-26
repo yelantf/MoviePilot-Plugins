@@ -34,8 +34,8 @@ from app.sdk.scheduler import add_plugin_once_job, remove_plugin_once_job
 from .directory import directory_choices, preview_download_path, selected_directory_root
 from .cache import MAX_CACHE_ENTRIES, SearchCacheStore
 from .paused import (
-    PARTIAL_PACK_TAG, add_paused_qb_download, has_existing_qb_task,
-    inspect_partial_selection, read_torrent_content,
+    PARTIAL_PACK_TAG, add_paused_qb_download, format_paused_summary_lines, has_existing_qb_task,
+    inspect_local_reusable_videos, inspect_partial_selection_detail, read_torrent_content,
 )
 from .preview import (
     SUBSCRIPTION_RULE_OPTIONS, candidate_default_rules, display_draft_rules, editor_draft_rules,
@@ -43,8 +43,8 @@ from .preview import (
     readable_rejection, rule_summary,
 )
 from .rules import (
-    candidate_is_eligible, candidate_rule_names, candidate_team_pattern, is_complete_season_download, merge_candidates,
-    public_page_url, resource_candidate,
+    candidate_exclude_preset, candidate_is_eligible, candidate_rule_names, candidate_team_pattern,
+    is_complete_season_download, merge_candidates, public_page_url, resource_candidate,
     target_seasons,
 )
 from .rulegroups import UNFILTERED_GROUP_NAME, ensure_unfiltered_group, group_rejections, preview_group_policy
@@ -311,11 +311,17 @@ def _size_cell(item: dict[str, Any]) -> dict[str, Any]:
     ]}
 
 
-def _draft_rules(candidate: dict[str, Any], raw: str, mode: str) -> dict[str, Any]:
+def _draft_rules(
+    candidate: dict[str, Any], raw: str, mode: str, *, existing_exclude: Optional[str] = None,
+) -> dict[str, Any]:
     """按所选站点范围生成草稿，其他候选规格照常回填。"""
     if mode not in {"candidate", "all_sites", "custom"}:
         raise ValueError("站点范围无效，请重新选择")
-    rules = normalize_draft_rules(candidate_default_rules(candidate), raw, candidate_rule_names(candidate))
+    rules = normalize_draft_rules(
+        candidate_default_rules(candidate, existing_exclude=existing_exclude),
+        raw,
+        candidate_rule_names(candidate, existing_exclude=existing_exclude),
+    )
     if mode == "all_sites":
         rules["sites"] = []
     elif mode == "custom":
@@ -597,7 +603,7 @@ class SubscribeOverwatcher(_PluginBase):
     plugin_name = "剧集守门员"
     plugin_desc = "剧集订阅可预览规则、一次性整包下载；可选暂停并标记 qB 部分合集。"
     plugin_icon = "icon.svg"
-    plugin_version = "1.9.40"
+    plugin_version = "1.9.41"
     plugin_author = "yelantf"
     plugin_label = "订阅管理"
     plugin_config_prefix = "subscribeoverwatcher_"
@@ -1170,7 +1176,7 @@ class SubscribeOverwatcher(_PluginBase):
             if server is None:
                 return None
             resolved_content = read_torrent_content(content)
-            decision, missing = inspect_partial_selection(
+            decision, missing, detail = inspect_partial_selection_detail(
                 resolved_content, set(episodes), custom_words, episode_selection,
             )
             if decision == "passthrough":
@@ -1187,13 +1193,21 @@ class SubscribeOverwatcher(_PluginBase):
             logger.error(f"剧集守门员处理部分合集失败：{type(error).__name__}；本次未自动启动")
             return None, None, None, "剧集守门员无法确认部分合集的暂停状态，本次未自动启动"
         if added:
+            summary = None
             try:
-                self._notify_paused_partial(marker, result[0], result[1])
+                summary = inspect_local_reusable_videos(resolved_content, download_dir, detail)
+            except Exception:
+                logger.exception("剧集守门员生成暂停合集摘要失败；已添加的任务仍保持暂停")
+            try:
+                self._notify_paused_partial(marker, result[0], result[1], summary=summary)
             except Exception:
                 logger.exception("剧集守门员通知暂停合集失败；已添加的任务仍保持暂停")
         return result
 
-    def _notify_paused_partial(self, marker: dict[str, Any], downloader: str, torrent_hash: str) -> None:
+    def _notify_paused_partial(
+        self, marker: dict[str, Any], downloader: str, torrent_hash: str,
+        *, summary: Optional[dict[str, Any]] = None,
+    ) -> None:
         """
         通过插件消息提醒人工核对新添加并暂停的部分合集。
         """
@@ -1216,6 +1230,8 @@ class SubscribeOverwatcher(_PluginBase):
             "episodes": episodes[:32],
             "episode_count": len(episodes),
         }
+        summary_lines = format_paused_summary_lines(summary)
+        summary_block = ("\n" + "\n".join(summary_lines)) if summary_lines else ""
         try:
             self.post_message(
                 mtype=MessageType.Plugin,
@@ -1225,7 +1241,8 @@ class SubscribeOverwatcher(_PluginBase):
                     f"资源：{item['title']}\n站点：{item['site']}\n"
                     f"下载器：{item['downloader']}\n"
                     f"目标集数：{_notice_episodes(item['episodes'], item['episode_count'])}\n"
-                    f"任务 Hash：{item['hash']}\n"
+                    f"任务 Hash：{item['hash']}"
+                    f"{summary_block}\n"
                     "种子已添加并保持暂停，默认选中全部文件。请在 qB 核对保存路径和文件后启动。"
                 ),
             )
@@ -2323,8 +2340,10 @@ class SubscribeOverwatcher(_PluginBase):
         groups_disabled = rules.get("filter_groups") == [] \
             or getattr(working, "filter_groups", None) == [UNFILTERED_GROUP_NAME]
         policy = preview_group_policy(working, disabled=groups_disabled)
+        existing_exclude = getattr(subscribe, "exclude", None)
         summary = rule_summary(filter_params, getattr(working, "sites", None) or [], candidate,
-                               working=working, rules=rules, group_policy=policy)
+                               working=working, rules=rules, group_policy=policy,
+                               existing_exclude=existing_exclude)
         directory_seconds = 0.0
         now = _utc_now()
         records = []
@@ -2367,7 +2386,8 @@ class SubscribeOverwatcher(_PluginBase):
             notice = (f"{origin}（{'、'.join(policy['names'])}）过滤了全部 {len(base_matches)} 条可匹配资源；"
                       "已自动选择“不使用规则组”，当前展示跳过规则组的预览。确认后才会修改订阅的规则组设置。")
             summary = rule_summary(filter_params, getattr(working, "sites", None) or [], candidate,
-                                   working=working, rules=rules, group_policy=policy)
+                                   working=working, rules=rules, group_policy=policy,
+                                   existing_exclude=existing_exclude)
         if candidate:
             summary.append({"field": "keyword", "label": "搜索词", "value": search_keyword or "默认使用剧名及别名",
                             "source": "预览自动切换" if keyword_choice_auto_changed else
@@ -2473,8 +2493,9 @@ class SubscribeOverwatcher(_PluginBase):
                 return False, "候选或订阅已变化，请重新扫描", rule_json
             entry.pop("preview", None)
             self._save_state()
+            existing_exclude = getattr(subscribe, "exclude", None)
             try:
-                rules = _draft_rules(candidate, rule_json, rule_mode)
+                rules = _draft_rules(candidate, rule_json, rule_mode, existing_exclude=existing_exclude)
                 if download_directory:
                     selected_directory_root(download_directory)
             except ValueError as error:
@@ -2498,7 +2519,10 @@ class SubscribeOverwatcher(_PluginBase):
             entry = self._state["entries"].get(str(sid)) or {}
             if not current or entry.get("status") != "pending" or _rule_scope(current) != scope:
                 return False, "预览期间订阅发生变化，请重新预览", rule_json
-            normalized_json = json.dumps(editor_draft_rules(candidate, rules, rule_json), ensure_ascii=False, indent=2)
+            normalized_json = json.dumps(
+                editor_draft_rules(candidate, rules, rule_json, existing_exclude=getattr(current, "exclude", None)),
+                ensure_ascii=False, indent=2,
+            )
             preview.update({"choice": choice, "rules": rules, "scope": scope, "rule_mode": rule_mode,
                             "draft_json": normalized_json})
             preview["download_directory"] = download_directory
@@ -2563,7 +2587,8 @@ class SubscribeOverwatcher(_PluginBase):
             rules = preview.get("rules") or {}
             if rule_json is not None:
                 try:
-                    if _draft_rules(candidate, rule_json, rule_mode) != rules:
+                    if _draft_rules(candidate, rule_json, rule_mode,
+                                    existing_exclude=getattr(subscribe, "exclude", None)) != rules:
                         return False, "规则已修改，请重新预览后确认"
                 except ValueError as error:
                     return False, str(error)
@@ -3074,7 +3099,8 @@ class SubscribeOverwatcher(_PluginBase):
                     if entry.get("status") != "pending" or not candidate:
                         return {"success": False, "message": "候选或订阅已变化，请重新扫描"}
                     rules = _draft_rules(candidate, _configured_draft_json(config),
-                                         str(config.get("rule_mode") or "candidate"))
+                                         str(config.get("rule_mode") or "candidate"),
+                                         existing_exclude=getattr(subscribe, "exclude", None))
                 else:
                     if not self._is_approved(subscribe):
                         return {"success": False, "message": "订阅未批准或身份已变化"}
@@ -3247,13 +3273,20 @@ class SubscribeOverwatcher(_PluginBase):
                     "size_label": _size_label(item.get("size_bytes"), exact=True),
                     "resource_title": item.get("title") or "",
                     "found_latest_scan": _found_latest_scan(item, entry),
-                    "rule_names": candidate_rule_names(item),
+                    "rule_names": candidate_rule_names(
+                        item, existing_exclude=getattr(current.get(sid), "exclude", None),
+                    ),
                     "rule_patterns": item.get("rules") or {},
                     "rules": display_draft_rules(item, {
-                        key: value for key, value in candidate_default_rules(item).items()
+                        key: value for key, value in candidate_default_rules(
+                            item, existing_exclude=getattr(current.get(sid), "exclude", None),
+                        ).items()
                         if key in {"quality", "resolution", "effect", "include", "exclude", "sites"}
                         and value is not None
-                    }),
+                    }, existing_exclude=getattr(current.get(sid), "exclude", None)),
+                    "exclude_preset": candidate_exclude_preset(
+                        item, existing_exclude=getattr(current.get(sid), "exclude", None),
+                    ),
                     "page_url": public_page_url(item.get("page_url")),
                     "site_name": item.get("site_name") or str(item.get("site_id") or "未知站点"),
                     "site_id": item.get("site_id"),

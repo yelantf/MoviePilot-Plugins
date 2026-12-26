@@ -27,6 +27,222 @@ _NEGATED_PACK_HINT = re.compile(
     re.I,
 )
 
+DOVI_PATTERN = r"Dolby[ ._-]?Vision|DoVi|(?<![A-Za-z0-9])DV(?![A-Za-z0-9])"
+HDR_PATTERN = r"(?<![A-Za-z0-9])HDR(?:10\+|(?:\d+(?:Plus|P)?|[ ._-]?Vivid)?(?![A-Za-z0-9]))"
+HDR10_PLUS_PATTERN = r"(?<![A-Za-z0-9])HDR10(?:\+|Plus|P(?![A-Za-z0-9]))"
+DOVI_HDR_PATTERN = f"(?=.*(?:{DOVI_PATTERN}))(?=.*{HDR_PATTERN})"
+SDR_EFFECT_PATTERN = r"(?<![A-Za-z0-9])SDR(?![A-Za-z0-9])"
+SDR_EXCLUDE_PATTERN = f"{HDR_PATTERN}|{DOVI_PATTERN}"
+HLG_PATTERN = r"(?<![A-Za-z0-9])HLG(?![A-Za-z0-9])"
+ATMOS_PATTERN = r"Dolby[ ._-]?Atmos|Atmos"
+
+H265_PATTERN = r"HEVC|(?<![A-Za-z0-9])[Hx][ ._-]?265(?![A-Za-z0-9])"
+H264_PATTERN = r"(?<![A-Za-z0-9])(?:AVC|[Hx][ ._-]?264)(?![A-Za-z0-9])"
+AV1_PATTERN = r"(?<![A-Za-z0-9])AV1(?![A-Za-z0-9])"
+
+_CODEC_SPECS: tuple[tuple[str, str, str], ...] = (
+    ("H.265/HEVC", r"HEVC|[Hx][ ._-]?265", H265_PATTERN),
+    ("H.264/AVC", r"AVC|[Hx][ ._-]?264", H264_PATTERN),
+    ("AV1", r"(?<![A-Za-z0-9])AV1(?![A-Za-z0-9])", AV1_PATTERN),
+)
+_QUALITY_CODEC_PATTERNS = frozenset({
+    r"HEVC|[Hx][ ._-]?265",
+    r"AVC|[Hx][ ._-]?264",
+    "[Hx].?265|HEVC",
+    "[Hx].?264|AVC",
+})
+_WEB_RELEASE_RE = re.compile(r"(?<![A-Za-z0-9])WEB(?:[ ._-]?(?:DL|RIP))(?![A-Za-z0-9])", re.I)
+_VIDEO_BIT_ONLY_RE = re.compile(r"^\d{1,2}\s*bit$", re.I)
+
+# 流媒体源别名表：(展示名, 元数据 web_source 匹配, 标题邻接 WEB-DL 词元匹配, 包含正则)
+_STREAMING_SOURCES: tuple[tuple[str, str, str, str], ...] = (
+    (
+        "HMAX/Max",
+        r"^(?:HMAX|MAX|HBO[ ._-]?MAX)$",
+        r"HMAX|MAX|HBO[ ._-]?Max",
+        r"(?<![A-Za-z0-9])(?:HMAX|MAX|HBO[ ._-]?Max)(?![A-Za-z0-9])",
+    ),
+    (
+        "NF/Netflix",
+        r"^(?:NF|Netflix)$",
+        r"NF|Netflix",
+        r"(?<![A-Za-z0-9])(?:NF|Netflix)(?![A-Za-z0-9])",
+    ),
+    (
+        "AMZN/Amazon",
+        r"^(?:AMZN|Amazon)$",
+        r"AMZN|Amazon",
+        r"(?<![A-Za-z0-9])(?:AMZN|Amazon)(?![A-Za-z0-9])",
+    ),
+    (
+        "DSNP/Disney+",
+        r"^(?:DSNP|Disney(?:[ ._-]?Plus|\+))$",
+        r"DSNP|Disney(?:[ ._-]?Plus|\+)",
+        r"(?<![A-Za-z0-9])(?:DSNP(?![A-Za-z0-9])|Disney(?:[ ._-]?Plus(?![A-Za-z0-9])|\+))",
+    ),
+    (
+        "ATVP/Apple TV+",
+        r"^(?:ATVP|Apple[ ._-]?TV\+?)$",
+        r"ATVP|Apple[ ._-]?TV\+?",
+        r"(?<![A-Za-z0-9])(?:ATVP(?![A-Za-z0-9])|Apple[ ._-]?TV(?:\+|(?![A-Za-z0-9])))",
+    ),
+    (
+        "PMTP/Paramount+",
+        r"^(?:PMTP|Paramount(?:[ ._-]?Plus|\+))$",
+        r"PMTP|Paramount(?:[ ._-]?Plus|\+)",
+        r"(?<![A-Za-z0-9])(?:PMTP(?![A-Za-z0-9])|Paramount(?:[ ._-]?Plus(?![A-Za-z0-9])|\+))",
+    ),
+    (
+        "PCOK/Peacock",
+        r"^(?:PCOK|Peacock)$",
+        r"PCOK|Peacock",
+        r"(?<![A-Za-z0-9])(?:PCOK|Peacock)(?![A-Za-z0-9])",
+    ),
+    (
+        "HULU",
+        r"^Hulu(?:[ ._-]?Networks)?$",
+        r"HULU",
+        r"(?<![A-Za-z0-9])HULU(?![A-Za-z0-9])",
+    ),
+    (
+        "SKST/SkyShowtime",
+        r"^(?:SKST|SkyShowtime)$",
+        r"SKST|SkyShowtime",
+        r"(?<![A-Za-z0-9])(?:SKST|SkyShowtime)(?![A-Za-z0-9])",
+    ),
+    (
+        "iT/iTunes",
+        r"^(?:iT|iTunes)$",
+        r"iT|iTunes",
+        r"(?<![A-Za-z0-9])(?:iT|iTunes)(?![A-Za-z0-9])",
+    ),
+    (
+        "BCORE",
+        r"^(?:BCORE|Bravia[ ._-]?Core)$",
+        r"BCORE|Bravia[ ._-]?Core",
+        r"(?<![A-Za-z0-9])(?:BCORE|Bravia[ ._-]?Core)(?![A-Za-z0-9])",
+    ),
+    (
+        "IQ/iQIYI",
+        r"^(?:IQ|iQIYI)$",
+        r"IQ|iQIYI",
+        r"(?<![A-Za-z0-9])(?:IQ|iQIYI)(?![A-Za-z0-9])",
+    ),
+    (
+        "MGTV",
+        r"^(?:MGTV|Mango[ ._-]?TV)$",
+        r"MGTV|Mango[ ._-]?TV",
+        r"(?<![A-Za-z0-9])(?:MGTV|Mango[ ._-]?TV)(?![A-Za-z0-9])",
+    ),
+    (
+        "YOUKU",
+        r"^YOUKU$",
+        r"YOUKU",
+        r"(?<![A-Za-z0-9])YOUKU(?![A-Za-z0-9])",
+    ),
+    (
+        "WeTV/Tencent",
+        r"^(?:WeTV|Tencent)$",
+        r"WeTV|Tencent",
+        r"(?<![A-Za-z0-9])(?:WeTV|Tencent)(?![A-Za-z0-9])",
+    ),
+    (
+        "Bilibili",
+        r"^(?:Bilibili|B[ ._-]?Global)$",
+        r"Bilibili|B[ ._-]?Global",
+        r"(?<![A-Za-z0-9])(?:Bilibili|B[ ._-]?Global)(?![A-Za-z0-9])",
+    ),
+    (
+        "KKTV",
+        r"^KKTV$",
+        r"KKTV",
+        r"(?<![A-Za-z0-9])KKTV(?![A-Za-z0-9])",
+    ),
+    (
+        "friDay",
+        r"^friDay$",
+        r"friDay",
+        r"(?<![A-Za-z0-9])friDay(?![A-Za-z0-9])",
+    ),
+    (
+        "VIU",
+        r"^VIU$",
+        r"VIU",
+        r"(?<![A-Za-z0-9])VIU(?![A-Za-z0-9])",
+    ),
+    (
+        "MyTVSuper",
+        r"^(?:MyTVS|MyTVSuper)$",
+        r"MyTVS|MyTVSuper",
+        r"(?<![A-Za-z0-9])(?:MyTVS|MyTVSuper)(?![A-Za-z0-9])",
+    ),
+    (
+        "CR/Crunchyroll",
+        r"^(?:CR|Crunchyroll)$",
+        r"CR|Crunchyroll",
+        r"(?<![A-Za-z0-9])(?:CR|Crunchyroll)(?![A-Za-z0-9])",
+    ),
+    (
+        "Abema",
+        r"^(?:ABMA|Abema(?:TV)?)$",
+        r"ABMA|Abema(?:TV)?",
+        r"(?<![A-Za-z0-9])(?:ABMA|Abema(?:TV)?)(?![A-Za-z0-9])",
+    ),
+    (
+        "Baha",
+        r"^(?:Baha|Bahamut)$",
+        r"Baha|Bahamut",
+        r"(?<![A-Za-z0-9])(?:Baha|Bahamut)(?![A-Za-z0-9])",
+    ),
+    (
+        "TVING",
+        r"^TVING$",
+        r"TVING",
+        r"(?<![A-Za-z0-9])TVING(?![A-Za-z0-9])",
+    ),
+    (
+        "WAVVE",
+        r"^WAVVE$",
+        r"WAVVE",
+        r"(?<![A-Za-z0-9])WAVVE(?![A-Za-z0-9])",
+    ),
+    (
+        "STAN",
+        r"^STAN$",
+        r"STAN",
+        r"(?<![A-Za-z0-9])STAN(?![A-Za-z0-9])",
+    ),
+    (
+        "SHO/Showtime",
+        r"^(?:SHO|Showtime)$",
+        r"SHO|Showtime",
+        r"(?<![A-Za-z0-9])(?:SHO|Showtime)(?![A-Za-z0-9])",
+    ),
+    (
+        "STZ/STARZ",
+        r"^(?:STZ|STARZ)$",
+        r"STZ|STARZ",
+        r"(?<![A-Za-z0-9])(?:STZ|STARZ)(?![A-Za-z0-9])",
+    ),
+    (
+        "CRAV/Crave",
+        r"^(?:CRAV|Crave)$",
+        r"CRAV|Crave",
+        r"(?<![A-Za-z0-9])(?:CRAV|Crave)(?![A-Za-z0-9])",
+    ),
+    (
+        "iP/iPlayer",
+        r"^(?:iP|(?:BBC[ ._-]?)?iPlayer)$",
+        r"iP|(?:BBC[ ._-]?)?iPlayer",
+        r"(?<![A-Za-z0-9])(?:iP|(?:BBC[ ._-]?)?iPlayer)(?![A-Za-z0-9])",
+    ),
+)
+
+_KNOWN_EFFECT_RAW_RE = re.compile(
+    r"Dolby|DoVi|(?<![A-Za-z0-9])DV(?![A-Za-z0-9])|HDR|SDR|HLG|Atmos|Vivid|EDR|3D|REPACK|HQ",
+    re.I,
+)
+
 _PATTERN_NAMES = {
     "quality": {
         r"WEB[- .]?(?:DL|RIP)": "WEB-DL / WEBRip",
@@ -40,28 +256,101 @@ _PATTERN_NAMES = {
         r"720[pi]?|x720": "720p / 720i", r"480[pi]?|x480": "480p / 480i",
     },
     "effect": {
+        DOVI_HDR_PATTERN: "杜比视界 + HDR",
+        DOVI_PATTERN: "Dolby Vision",
         r"Dolby[ ._-]?Vision|DoVi|(?:^|[ ._\[-])DV(?:$|[ ._\]-])": "Dolby Vision",
-        r"HDR10\+|HDR10Plus": "HDR10+", r"HDR": "HDR",
-        r"Dolby[ ._-]?Atmos|Atmos": "Dolby Atmos",
+        HDR10_PLUS_PATTERN: "HDR10+",
+        r"HDR10\+|HDR10Plus": "HDR10+",
+        HDR_PATTERN: "HDR",
+        r"HDR": "HDR",
+        ATMOS_PATTERN: "Dolby Atmos",
+        HLG_PATTERN: "HLG",
+        SDR_EFFECT_PATTERN: "SDR",
         r"(?:^|[ ._\[-])SDR(?:$|[ ._\]-])": "SDR",
+    },
+    "exclude": {
+        HDR_PATTERN: "排除 HDR",
+        DOVI_PATTERN: "排除 Dolby Vision / DV",
+        SDR_EXCLUDE_PATTERN: "排除 HDR / Dolby Vision",
+    },
+    "include": {
+        **{pattern: label for label, _marker, pattern in _CODEC_SPECS},
+        **{pattern: label for label, _meta, _token, pattern in _STREAMING_SOURCES},
     },
 }
 
 
-def candidate_rule_names(candidate: dict[str, Any]) -> dict[str, str]:
+def merge_exclude_pattern(existing: Optional[str], default: Optional[str]) -> Optional[str]:
+    """
+    将候选生成的动态范围排除正则与订阅已有排除正则安全合并。
+
+    合并结果超过 240 字符或已有正则无法编译时返回 None，保留订阅原排除条件不覆盖。
+    """
+    if not default:
+        return None
+    current = str(existing or "").strip()
+    if not current:
+        return default
+    if current == default or default in current:
+        if len(current) > 240:
+            return None
+        try:
+            re.compile(current)
+        except re.error:
+            return None
+        return current
+    try:
+        re.compile(current)
+    except re.error:
+        return None
+    merged = f"(?:{current})|(?:{default})"
+    if len(merged) > 240:
+        return None
+    return merged
+
+
+def candidate_exclude_preset(
+    candidate: dict[str, Any], *, existing_exclude: Optional[str] = None,
+) -> Optional[dict[str, str]]:
+    """当订阅已有排除规则时，单独提供候选动态范围排除供快速切换。"""
+    base = (candidate.get("rules") or {}).get("exclude")
+    current = str(existing_exclude or "").strip()
+    if not base or not current or current == base:
+        return None
+    merged = merge_exclude_pattern(current, base)
+    if merged == base:
+        return None
+    base_name = (candidate.get("rule_names") or {}).get("exclude") or _PATTERN_NAMES["exclude"].get(base) or "候选排除"
+    return {"title": base_name, "pattern": base}
+
+
+def candidate_rule_names(
+    candidate: dict[str, Any], *, existing_exclude: Optional[str] = None,
+) -> dict[str, str]:
     """只为来源可确认的候选正则提供名称，兼容升级前的候选快照。"""
     rules = candidate.get("rules") or {}
     names = dict(candidate.get("rule_names") or {})
-    for field, patterns in _PATTERN_NAMES.items():
+    for field in ("quality", "resolution", "effect", "exclude"):
+        patterns = _PATTERN_NAMES[field]
         pattern = rules.get(field)
         if pattern in patterns:
             names[field] = patterns[pattern]
-        elif pattern and candidate.get(field) and pattern == re.escape(candidate[field]):
+        elif field != "exclude" and pattern and candidate.get(field) and pattern == re.escape(candidate[field]):
             names[field] = candidate[field]
+    base_exclude = rules.get("exclude")
+    if base_exclude and existing_exclude is not None and str(existing_exclude).strip():
+        merged = merge_exclude_pattern(existing_exclude, base_exclude)
+        if merged is None:
+            names.pop("exclude", None)
+        elif merged != base_exclude:
+            base_label = names.get("exclude") or _PATTERN_NAMES["exclude"].get(base_exclude) or "候选排除"
+            names["exclude"] = f"原排除 + {base_label}"
     include = rules.get("include")
     if include and "include" not in names:
         team = candidate.get("team")
-        if team and include == re.escape(team):
+        if include in _PATTERN_NAMES["include"]:
+            names["include"] = _PATTERN_NAMES["include"][include]
+        elif team and include == re.escape(team):
             names["include"] = team
         elif include.startswith("(?=.*"):
             names["include"] = "制作组与自定义标识"
@@ -158,21 +447,145 @@ def _matching_pattern(value: Any, title: str, patterns: tuple[tuple[str, str], .
     return escaped if re.search(escaped, title, re.I) else None
 
 
+def _torrent_content(torrent: Any, title: str) -> str:
+    """构造与宿主文本过滤一致的检查内容，避免生成的默认排除规则误伤所选候选。"""
+    description = str(getattr(torrent, "description", None) or "")
+    raw_labels = getattr(torrent, "labels", None)
+    if isinstance(raw_labels, str):
+        labels = raw_labels
+    elif isinstance(raw_labels, (list, tuple, set)):
+        labels = " ".join(str(item) for item in raw_labels if item)
+    else:
+        labels = ""
+    volume_factor = str(getattr(torrent, "volume_factor", None) or "")
+    return f"{title} {description} {labels} {volume_factor}"
+
+
+def _effect_and_exclude_patterns(
+    value: Any, title: str, content: str,
+) -> tuple[Optional[str], Optional[str], Optional[str], Optional[str]]:
+    """
+    按 HDR / DoVi / SDR 四态互斥规则提取特效与默认排除正则。
+
+    - DoVi + HDR 双层：特效同时要求 DV/DoVi 与 HDR，不生成动态范围排除。
+    - 纯 DoVi：特效锁 DV/DoVi，默认排除 HDR。
+    - 纯 HDR / HDR10 / HDR10+：特效锁 HDR 或 HDR10+，默认排除 DV/DoVi。
+    - 纯 SDR（含未显式写 SDR 的版本）：默认排除 HDR 与 DV/DoVi；显式 SDR 或 Atmos/HLG 仍保留特效。
+    若元数据给出一串无法识别且不在标题中的特效文本，则不推断特效与排除规则。
+    """
+    raw = _short(value, 80)
+    if raw and not _KNOWN_EFFECT_RAW_RE.search(raw) and not re.search(re.escape(raw), title, re.I):
+        return None, None, None, None
+
+    has_dovi = bool(re.search(DOVI_PATTERN, title, re.I))
+    has_hdr = bool(re.search(HDR_PATTERN, title, re.I))
+    has_hdr10_plus = bool(re.search(HDR10_PLUS_PATTERN, title, re.I))
+    has_hlg = bool(re.search(HLG_PATTERN, title, re.I))
+    has_sdr = bool(re.search(SDR_EFFECT_PATTERN, title, re.I))
+
+    effect_pattern: Optional[str] = None
+    effect_name: Optional[str] = None
+    exclude_pattern: Optional[str] = None
+    exclude_name: Optional[str] = None
+
+    if has_dovi and has_hdr:
+        effect_pattern, effect_name = DOVI_HDR_PATTERN, "杜比视界 + HDR"
+    elif has_dovi:
+        effect_pattern, effect_name = DOVI_PATTERN, "Dolby Vision"
+        exclude_pattern, exclude_name = HDR_PATTERN, "排除 HDR"
+    elif has_hdr:
+        if has_hdr10_plus:
+            effect_pattern, effect_name = HDR10_PLUS_PATTERN, "HDR10+"
+        else:
+            effect_pattern, effect_name = HDR_PATTERN, "HDR"
+        exclude_pattern, exclude_name = DOVI_PATTERN, "排除 Dolby Vision / DV"
+    elif has_hlg:
+        effect_pattern, effect_name = HLG_PATTERN, "HLG"
+        exclude_pattern, exclude_name = SDR_EXCLUDE_PATTERN, "排除 HDR / Dolby Vision"
+    else:
+        if has_sdr and (not raw or re.search(r"SDR", raw, re.I)):
+            effect_pattern, effect_name = SDR_EFFECT_PATTERN, "SDR"
+        elif raw and re.search(r"Dolby.?Atmos|Atmos", raw, re.I) and re.search(ATMOS_PATTERN, title, re.I):
+            effect_pattern, effect_name = ATMOS_PATTERN, "Dolby Atmos"
+        elif raw and not re.fullmatch(r"DOLBY", raw, re.I) and re.search(re.escape(raw), title, re.I):
+            effect_pattern, effect_name = re.escape(raw), raw
+        exclude_pattern, exclude_name = SDR_EXCLUDE_PATTERN, "排除 HDR / Dolby Vision"
+
+    if exclude_pattern and re.search(exclude_pattern, content, re.I):
+        exclude_pattern, exclude_name = None, None
+    return effect_pattern, effect_name, exclude_pattern, exclude_name
+
+
 def _effect_pattern(value: Any, title: str) -> Optional[str]:
-    """
-    优先选择资源标题中可验证的画面或音效标识。
-    """
-    return _matching_pattern(
-        value,
-        title,
-        (
-            (r"Dolby.?Vision|DoVi|\bDV\b", r"Dolby[ ._-]?Vision|DoVi|(?:^|[ ._\[-])DV(?:$|[ ._\]-])"),
-            (r"HDR10\+|HDR10Plus", r"HDR10\+|HDR10Plus"),
-            (r"HDR", r"HDR"),
-            (r"Dolby.?Atmos|Atmos", r"Dolby[ ._-]?Atmos|Atmos"),
-            (r"SDR", r"(?:^|[ ._\[-])SDR(?:$|[ ._\]-])"),
-        ),
-    )
+    """保留兼容入口，只返回特效匹配正则。"""
+    pattern, _name, _exclude, _exclude_name = _effect_and_exclude_patterns(value, title, title)
+    return pattern
+
+
+def _video_codec_pattern(
+    video_encode: Any, title: str, quality_pattern: Optional[str],
+) -> tuple[Optional[str], Optional[str]]:
+    """提取未由质量规则锁定的视频编码别名正则。"""
+    if quality_pattern in _QUALITY_CODEC_PATTERNS:
+        return None, None
+    raw = _short(video_encode, 80)
+    if raw and not _VIDEO_BIT_ONLY_RE.fullmatch(raw):
+        for label, marker, pattern in _CODEC_SPECS:
+            if re.search(marker, raw, re.I) and re.search(pattern, title, re.I):
+                return pattern, label
+        return None, None
+    matched = [(pattern, label) for label, _marker, pattern in _CODEC_SPECS if re.search(pattern, title, re.I)]
+    return matched[0] if len(matched) == 1 else (None, None)
+
+
+def _web_source_pattern(web_source: Any, title: str) -> tuple[Optional[str], Optional[str]]:
+    """提取流媒体平台别名正则；从标题推断时仅检查紧邻 WEB-DL/WEBRip 的位置。"""
+    raw = _short(web_source, 80)
+    if raw:
+        for label, meta_marker, _token_re, pattern in _STREAMING_SOURCES:
+            if re.search(meta_marker, raw, re.I) and re.search(pattern, title, re.I):
+                return pattern, label
+        return None, None
+    if not _WEB_RELEASE_RE.search(title):
+        return None, None
+    for web_match in _WEB_RELEASE_RE.finditer(title):
+        before = title[:web_match.start()].rstrip(" ._-[({")
+        after_raw = title[web_match.end():]
+        after = "" if re.fullmatch(r"-[A-Za-z0-9]+", after_raw.strip()) else after_raw.lstrip(" ._-[)}]")
+        for label, _meta_marker, _token_re, pattern in _STREAMING_SOURCES:
+            if before and re.search(rf"(?:{pattern})$", before, re.I):
+                return pattern, label
+        for label, _meta_marker, _token_re, pattern in _STREAMING_SOURCES:
+            if after and re.match(pattern, after, re.I):
+                return pattern, label
+    return None, None
+
+
+def _combine_include_patterns(
+    required_parts: list[tuple[str, str]], optional_parts: list[tuple[str, str]],
+) -> tuple[Optional[str], Optional[str]]:
+    """组合包含条件；超长时优先保留制作组与自定义标识。"""
+    def build(parts: list[tuple[str, str]]) -> Optional[str]:
+        if not parts:
+            return None
+        if len(parts) == 1:
+            return parts[0][0]
+        return "".join(
+            f"(?=.*(?:{pattern}))" if "|" in pattern else f"(?=.*{pattern})"
+            for pattern, _label in parts
+        )
+
+    parts = [*required_parts, *optional_parts]
+    while parts:
+        combined = build(parts)
+        if combined and len(combined) <= 240:
+            label = " + ".join(dict.fromkeys(name for _pattern, name in parts))
+            return combined, label
+        if len(parts) > len(required_parts):
+            parts.pop()
+        else:
+            return None, None
+    return None, None
 
 
 def _is_single_first_episode(meta: Any, season: int) -> bool:
@@ -329,18 +742,62 @@ def resource_candidate(
     quality = _short(getattr(meta, "resource_type", None), 80)
     resolution = _short(getattr(meta, "resource_pix", None), 80)
     effect = _short(getattr(meta, "resource_effect", None), 80)
+    video_encode = _short(getattr(meta, "video_encode", None), 80)
+    web_source = _short(getattr(meta, "web_source", None), 80)
     team = _short(getattr(meta, "resource_team", None), 80)
     customization = _short(getattr(meta, "customization", None), 80)
+    quality_pattern = _matching_pattern(
+        quality, title,
+        (
+            (r"WEB.?DL|WEB.?RIP", r"WEB[- .]?(?:DL|RIP)"),
+            (r"REMUX", r"REMUX"),
+            (r"Blu.?Ray", r"Blu[- .]?Ray|BluRay"),
+            (r"UHD|Ultra.?HD", r"UHD|Ultra[- .]?HD"),
+            (r"HDTV", r"HDTV"),
+            (r"MiniBD", r"MiniBD"),
+            (r"BDRIP", r"BD[- .]?RIP"),
+            (r"HEVC|[Hx].?265", r"HEVC|[Hx][ ._-]?265"),
+            (r"AVC|[Hx].?264", r"AVC|[Hx][ ._-]?264"),
+        ),
+    )
+    resolution_pattern = _matching_pattern(
+        resolution, title,
+        (
+            (r"2160|4K", r"2160[pi]?|4K|x2160"),
+            (r"1080", r"1080[pi]?|x1080"),
+            (r"720", r"720[pi]?|x720"),
+            (r"480", r"480[pi]?|x480"),
+        ),
+    )
+    content = _torrent_content(torrent, title)
+    effect_pattern, effect_name, exclude_pattern, exclude_name = _effect_and_exclude_patterns(effect, title, content)
+    codec_pattern, codec_label = _video_codec_pattern(video_encode, title, quality_pattern)
+    source_pattern, source_label = _web_source_pattern(web_source, title)
     has_team = bool(team and re.search(re.escape(team), title, re.I))
     has_customization = bool(customization and re.search(re.escape(customization), title, re.I))
-    if has_team and has_customization and team.casefold() != customization.casefold():
-        include = f"(?=.*{re.escape(customization)})(?=.*{re.escape(team)})"
-    elif has_team:
-        include = re.escape(team)
-    elif has_customization:
-        include = re.escape(customization)
-    else:
-        include = None
+    required_include: list[tuple[str, str]] = []
+    if has_team:
+        required_include.append((re.escape(team), team))
+    if has_customization and (not has_team or team.casefold() != customization.casefold()):
+        required_include.append((re.escape(customization), customization))
+    existing_markers = [value for value, present in ((team, has_team), (customization, has_customization)) if present]
+    optional_include: list[tuple[str, str]] = []
+    if codec_pattern and codec_label and not any(
+        re.fullmatch(codec_pattern, marker, re.I) for marker in existing_markers
+    ):
+        optional_include.append((codec_pattern, codec_label))
+    if source_pattern and source_label and not any(
+        re.fullmatch(source_pattern, marker, re.I) for marker in existing_markers
+    ):
+        optional_include.append((source_pattern, source_label))
+    include, include_name = _combine_include_patterns(required_include, optional_include)
+    rule_names: dict[str, str] = {}
+    if effect_pattern and effect_name:
+        rule_names["effect"] = effect_name
+    if include and include_name:
+        rule_names["include"] = include_name
+    if exclude_pattern and exclude_name:
+        rule_names["exclude"] = exclude_name
     return {
         "id": digest,
         "kind": kind,
@@ -358,39 +815,17 @@ def resource_candidate(
         "quality": quality,
         "resolution": resolution,
         "effect": effect,
+        "video_encode": video_encode or (codec_label or ""),
+        "web_source": web_source or (source_label or ""),
         "team": team or customization,
         "release_team": team if has_team else None,
-        "rule_names": {
-            "include": " + ".join(dict.fromkeys(
-                value for value, present in ((team, has_team), (customization, has_customization)) if present
-            )),
-        } if include else {},
+        "rule_names": rule_names,
         "rules": {
-            "quality": _matching_pattern(
-                quality, title,
-                (
-                    (r"WEB.?DL|WEB.?RIP", r"WEB[- .]?(?:DL|RIP)"),
-                    (r"REMUX", r"REMUX"),
-                    (r"Blu.?Ray", r"Blu[- .]?Ray|BluRay"),
-                    (r"UHD|Ultra.?HD", r"UHD|Ultra[- .]?HD"),
-                    (r"HDTV", r"HDTV"),
-                    (r"MiniBD", r"MiniBD"),
-                    (r"BDRIP", r"BD[- .]?RIP"),
-                    (r"HEVC|[Hx].?265", r"HEVC|[Hx][ ._-]?265"),
-                    (r"AVC|[Hx].?264", r"AVC|[Hx][ ._-]?264"),
-                ),
-            ),
-            "resolution": _matching_pattern(
-                resolution, title,
-                (
-                    (r"2160|4K", r"2160[pi]?|4K|x2160"),
-                    (r"1080", r"1080[pi]?|x1080"),
-                    (r"720", r"720[pi]?|x720"),
-                    (r"480", r"480[pi]?|x480"),
-                ),
-            ),
-            "effect": _effect_pattern(effect, title),
+            "quality": quality_pattern,
+            "resolution": resolution_pattern,
+            "effect": effect_pattern,
             "include": include,
+            "exclude": exclude_pattern,
             "sites": [site_id] if site_id else None,
         },
         "first_seen": seen_at,

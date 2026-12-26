@@ -36,8 +36,8 @@
       <v-btn variant="text" size="small" :disabled="disabled" @click="resetRules">重置为候选规则</v-btn>
     </div>
     <p class="text-caption text-medium-emphasis mt-2 mb-0">
-      常见质量默认采用订阅卡片的内置选项；候选匹配方式和明确输入的自定义正则可继续使用。
-      制作组可在“包含”中选择，也可输入 TEAM|GROUP 等正则。
+      常见质量默认采用订阅卡片的内置选项；双层杜比视界 + HDR、候选匹配方式和明确输入的自定义正则均可继续使用。
+      纯 DoVi、纯 HDR、纯 SDR 候选会默认生成动态范围排除规则（并与已有排除合并），包含规则按需区分制作组、视频编码与流媒体源，也可切回“只用制作组”。
       “保留原订阅”不回填该项；“全部”或清空会清除订阅该项，宿主默认条件仍可能生效。
     </p>
   </div>
@@ -144,10 +144,17 @@ function selectSpec(field, value) {
 function textOptions(field) {
   const items = [{ title: '保留原订阅', value: { subscription: true } }]
   if (props.candidate.rules?.[field]) {
-    items.push({ title: `${candidateName(field)}（候选标识）`, value: props.candidate.rules[field] })
+    const suffix = field === 'exclude' ? '候选规则' : '候选标识'
+    items.push({ title: `${candidateName(field)}（${suffix}）`, value: props.candidate.rules[field] })
   }
   if (field === 'include' && props.candidate.team_pattern) {
     items.push({ title: `只用制作组：${props.candidate.team}`, value: props.candidate.team_pattern })
+  }
+  if (field === 'exclude' && props.candidate.exclude_preset?.pattern) {
+    items.push({
+      title: `只用候选排除：${props.candidate.exclude_preset.title || '候选排除'}`,
+      value: props.candidate.exclude_preset.pattern,
+    })
   }
   return items
 }
@@ -155,6 +162,9 @@ function textValue(field) {
   const value = rules.value[field]
   if (value === undefined || value?.subscription) return textOptions(field)[0]
   if (value?.candidate || value && value === props.candidate.rules?.[field]) return textOptions(field)[1] || value
+  if (field === 'exclude' && value && value === props.candidate.exclude_preset?.pattern) {
+    return textOptions(field).find(item => item.value === value) || value
+  }
   return value
 }
 function updateText(field, value) {
